@@ -10,17 +10,21 @@ public struct DeviceCapabilities: Sendable, Equatable {
     public var audioCodecs: Set<String>
     /// Can play a progressive file over HTTP (vs. HLS only).
     public var supportsDirectFile: Bool
+    /// The largest picture the device decodes.
+    public var maxVideoSize: PlayPlan.Size
 
     public init(
         displayName: String,
         supportsHEVC: Bool,
         audioCodecs: Set<String>,
-        supportsDirectFile: Bool = true
+        supportsDirectFile: Bool = true,
+        maxVideoSize: PlayPlan.Size = PlayPlan.Size(width: 3840, height: 2160)
     ) {
         self.displayName = displayName
         self.supportsHEVC = supportsHEVC
         self.audioCodecs = audioCodecs
         self.supportsDirectFile = supportsDirectFile
+        self.maxVideoSize = maxVideoSize
     }
 
     public static let appleTV = DeviceCapabilities(
@@ -38,7 +42,11 @@ public struct DeviceCapabilities: Sendable, Equatable {
         return DeviceCapabilities(
             displayName: model.isEmpty ? "Chromecast" : model,
             supportsHEVC: hevcCapable,
-            audioCodecs: ["aac", "mp3", "opus", "vorbis", "flac"]
+            audioCodecs: ["aac", "mp3", "opus", "vorbis", "flac"],
+            // The models without HEVC are also the 1080p ones.
+            maxVideoSize: hevcCapable
+                ? PlayPlan.Size(width: 3840, height: 2160)
+                : PlayPlan.Size(width: 1920, height: 1080)
         )
     }
 }

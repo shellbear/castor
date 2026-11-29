@@ -2,28 +2,39 @@ import Foundation
 
 /// The decision engine: touch as little as possible, in this order —
 /// direct play (serve bytes) → remux (repackage) → transcode (re-encode).
+/// When a re-encode is unavoidable, keep as much of the picture as the
+/// device can show.
 public enum Planner {
     public struct Options: Sendable {
+        /// Compatibility mode: always re-encode to plain H.264.
         public var forceTranscode: Bool
         public var preferredAudioStreamIndex: Int?
         /// Never serve the original file, even when it would play: needed
         /// when subtitles have to travel inside the stream (AirPlay).
         public var forceHLS: Bool
+        /// A bitmap subtitle track to draw into the picture.
+        public var burnInSubtitleStreamIndex: Int?
 
         public init(
             forceTranscode: Bool = false,
             preferredAudioStreamIndex: Int? = nil,
-            forceHLS: Bool = false
+            forceHLS: Bool = false,
+            burnInSubtitleStreamIndex: Int? = nil
         ) {
             self.forceTranscode = forceTranscode
             self.preferredAudioStreamIndex = preferredAudioStreamIndex
             self.forceHLS = forceHLS
+            self.burnInSubtitleStreamIndex = burnInSubtitleStreamIndex
         }
     }
 
     public enum PlanError: Error, Equatable {
         case noVideoStream
     }
+
+    /// H.264 beyond 1080p is poorly supported by receivers; anything larger
+    /// is either sent as HEVC or scaled down.
+    static let maxH264Size = PlayPlan.Size(width: 1920, height: 1080)
 
     public static func plan(
         media: MediaInfo,
@@ -35,13 +46,29 @@ public enum Planner {
         }
 
         let audio = selectAudio(from: media, preferred: options.preferredAudioStreamIndex)
+        let burnIn = options.burnInSubtitleStreamIndex.flatMap { index in
+            media.subtitles.contains { $0.index == index } ? index : nil
+        }
 
-        let videoCompatible = isVideoCompatible(video, device: device)
+        let canCopyVideo = isVideoCompatible(video, device: device)
+            && !options.forceTranscode
+            && burnIn == nil
         let audioCompatible = audio.map { device.audioCodecs.contains($0.codec) } ?? true
-
-        let videoAction: PlayPlan.VideoAction =
-            (videoCompatible && !options.forceTranscode) ? .copy : .encodeH264
         let audioAction: PlayPlan.AudioAction = audioCompatible ? .copy : .encodeAAC
+
+        var videoAction: PlayPlan.VideoAction = .copy
+        var scaledSize: PlayPlan.Size?
+        if !canCopyVideo {
+            let source = PlayPlan.Size(width: video.width, height: video.height)
+            let deviceFit = fit(source, within: device.maxVideoSize)
+            // HEVC when the device takes it and there is something to keep:
+            // more than 8 bits per sample, or more pixels than H.264 should carry.
+            let wantsHEVC = device.supportsHEVC && !options.forceTranscode
+                && (video.bitDepth > 8 || exceeds(deviceFit, maxH264Size))
+            videoAction = wantsHEVC ? .encodeHEVC : .encodeH264
+            let target = wantsHEVC ? deviceFit : fit(source, within: maxH264Size)
+            scaledSize = target == source ? nil : target
+        }
 
         // Direct play needs a fully compatible file in an MP4-family container
         // and a device that accepts progressive files. Receivers play the
@@ -58,7 +85,9 @@ public enum Planner {
             audio: audioAction,
             delivery: delivery,
             videoStreamIndex: video.index,
-            audioStreamIndex: audio?.index
+            audioStreamIndex: audio?.index,
+            scaledSize: scaledSize,
+            burnInSubtitleStreamIndex: burnIn
         )
     }
 
@@ -71,6 +100,10 @@ public enum Planner {
     }
 
     private static func isVideoCompatible(_ video: VideoStream, device: DeviceCapabilities) -> Bool {
+        // A picture larger than the device decodes is a black screen.
+        guard !exceeds(PlayPlan.Size(width: video.width, height: video.height), device.maxVideoSize) else {
+            return false
+        }
         switch video.codec {
         case "h264":
             // 10-bit H.264 has no hardware decoder on any receiver.
@@ -80,5 +113,21 @@ public enum Planner {
         default:
             return false
         }
+    }
+
+    private static func exceeds(_ size: PlayPlan.Size, _ limit: PlayPlan.Size) -> Bool {
+        size.width > limit.width || size.height > limit.height
+    }
+
+    /// The largest size with the source's shape that fits the limit, never
+    /// larger than the source, with the even dimensions encoders require.
+    static func fit(_ source: PlayPlan.Size, within limit: PlayPlan.Size) -> PlayPlan.Size {
+        guard source.width > 0, source.height > 0, exceeds(source, limit) else { return source }
+        let scale = min(Double(limit.width) / Double(source.width), Double(limit.height) / Double(source.height))
+        func even(_ value: Double) -> Int { max(2, Int((value / 2).rounded()) * 2) }
+        return PlayPlan.Size(
+            width: min(even(Double(source.width) * scale), limit.width),
+            height: min(even(Double(source.height) * scale), limit.height)
+        )
     }
 }

@@ -54,8 +54,10 @@ private let googleTV = DeviceCapabilities.chromecast(model: "Chromecast with Goo
 
     @Test func tenBitH264AlwaysTranscodes() throws {
         let anime = media(container: "matroska,webm", videoCodec: "h264", pixelFormat: "yuv420p10le")
-        let plan = try Planner.plan(media: anime, device: .appleTV)
-        #expect(plan.video == .encodeH264)
+        // No receiver decodes 10-bit H.264; one that takes HEVC keeps the
+        // 10 bits, the others get plain H.264.
+        #expect(try Planner.plan(media: anime, device: .appleTV).video == .encodeHEVC)
+        #expect(try Planner.plan(media: anime, device: oldChromecast).video == .encodeH264)
     }
 
     @Test func dtsAudioTranscodesVideoCopies() throws {
@@ -95,6 +97,73 @@ private let googleTV = DeviceCapabilities.chromecast(model: "Chromecast with Goo
         #expect(throws: Planner.PlanError.noVideoStream) {
             try Planner.plan(media: broken, device: .appleTV)
         }
+    }
+
+    // MARK: - Picture size and codec of a re-encode
+
+    private func film(codec: String, width: Int, height: Int, pixelFormat: String = "yuv420p") -> MediaInfo {
+        var film = media(container: "matroska,webm", videoCodec: codec, pixelFormat: pixelFormat)
+        film.video[0].width = width
+        film.video[0].height = height
+        return film
+    }
+
+    @Test func fourKForA1080pDeviceIsScaledDownEvenIfTheCodecFits() throws {
+        // H.264 itself plays on an old Chromecast, 4K does not.
+        let plan = try Planner.plan(media: film(codec: "h264", width: 3840, height: 2160), device: oldChromecast)
+        #expect(plan.video == .encodeH264)
+        #expect(plan.scaledSize == .init(width: 1920, height: 1080))
+    }
+
+    @Test func scalingKeepsTheShapeAndEvenDimensions() throws {
+        let scope = try Planner.plan(media: film(codec: "hevc", width: 3840, height: 1600), device: oldChromecast)
+        #expect(scope.scaledSize == .init(width: 1920, height: 800))
+        let tall = try Planner.plan(media: film(codec: "vp9", width: 1080, height: 1920), device: oldChromecast)
+        #expect(tall.scaledSize == .init(width: 608, height: 1080))
+        #expect(Planner.fit(.init(width: 1280, height: 720), within: .init(width: 1920, height: 1080)) == .init(width: 1280, height: 720))
+    }
+
+    @Test func reencodesKeepWhatTheDeviceCanShow() throws {
+        // 4K VP9 to a 4K HEVC device: HEVC at full size, not 1080p H.264.
+        let fourK = try Planner.plan(media: film(codec: "vp9", width: 3840, height: 2160), device: googleTV)
+        #expect(fourK.video == .encodeHEVC)
+        #expect(fourK.scaledSize == nil)
+        // 8-bit 1080p has nothing HEVC would preserve: H.264 plays everywhere.
+        let hd = try Planner.plan(media: film(codec: "vp9", width: 1920, height: 1080), device: googleTV)
+        #expect(hd.video == .encodeH264)
+        #expect(hd.scaledSize == nil)
+        // 10-bit stays 10-bit where possible.
+        let tenBit = try Planner.plan(media: film(codec: "av1", width: 1920, height: 1080, pixelFormat: "yuv420p10le"), device: googleTV)
+        #expect(tenBit.video == .encodeHEVC)
+    }
+
+    @Test func compatibilityModeIsPlainH264AtMost1080p() throws {
+        let plan = try Planner.plan(
+            media: film(codec: "hevc", width: 3840, height: 2160, pixelFormat: "yuv420p10le"),
+            device: .appleTV,
+            options: .init(forceTranscode: true)
+        )
+        #expect(plan.video == .encodeH264)
+        #expect(plan.scaledSize == .init(width: 1920, height: 1080))
+    }
+
+    // MARK: - Burned-in subtitles
+
+    @Test func burningInSubtitlesForcesAReencode() throws {
+        var film = hevc10MKV
+        film.subtitles = [SubtitleStream(index: 3, codec: "hdmv_pgs_subtitle", language: "eng")]
+        let plain = try Planner.plan(media: film, device: .appleTV)
+        #expect(plain.video == .copy)
+
+        let burned = try Planner.plan(media: film, device: .appleTV, options: .init(burnInSubtitleStreamIndex: 3))
+        #expect(burned.video == .encodeHEVC)
+        #expect(burned.burnInSubtitleStreamIndex == 3)
+        #expect(burned.delivery == .hls)
+
+        // A track that is not in the file is ignored rather than trusted.
+        let bogus = try Planner.plan(media: film, device: .appleTV, options: .init(burnInSubtitleStreamIndex: 9))
+        #expect(bogus.video == .copy)
+        #expect(bogus.burnInSubtitleStreamIndex == nil)
     }
 
     // MARK: - Audio track choice

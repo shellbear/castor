@@ -118,4 +118,10 @@ public struct SubtitleStream: Sendable, Equatable {
     public var isTextBased: Bool {
         ["subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"].contains(codec)
     }
+
+    /// Picture-based tracks (Blu-ray PGS, DVD VobSub, DVB): they can only be
+    /// shown by drawing them into the video.
+    public var isBitmapBased: Bool {
+        ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"].contains(codec)
+    }
 }

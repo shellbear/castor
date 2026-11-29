@@ -50,10 +50,12 @@ private func film(subtitles: [SubtitleStream]) -> MediaInfo {
             siblingFileNames: ["Heat (1995).mkv", "Heat (1995).es.srt"],
             locale: english
         )
-        #expect(options.map(\.id) == [2, 4, 1000])
-        #expect(options.map(\.label) == ["French", "Signs & Songs", "Spanish (file)"])
+        #expect(options.map(\.id) == [2, 3, 4, 1000])
+        #expect(options.map(\.label) == ["French", "English (burned in)", "Signs & Songs", "Spanish (file)"])
         #expect(options[0].source == .embedded(streamIndex: 2))
-        #expect(options[2].source == .sidecar(URL(fileURLWithPath: "/films/Heat (1995).es.srt")))
+        // Blu-ray picture subtitles can only be drawn into the video.
+        #expect(options[1].source == .burnIn(streamIndex: 3))
+        #expect(options[3].source == .sidecar(URL(fileURLWithPath: "/films/Heat (1995).es.srt")))
     }
 
     @Test func labelsFallBackWhenLanguageIsUnknown() {
@@ -74,6 +76,11 @@ private func film(subtitles: [SubtitleStream]) -> MediaInfo {
         #expect(SubtitleCatalog.defaultOption(in: options, audioLanguage: "eng")?.id == 4)
         #expect(SubtitleCatalog.defaultOption(in: options, audioLanguage: "jpn")?.id == 3)
         #expect(SubtitleCatalog.defaultOption(in: Array(options.prefix(1)), audioLanguage: "eng") == nil)
+
+        // A forced track that needs burning in is never turned on unasked:
+        // it would silently re-encode the whole film.
+        let burned = [SubtitleOption(id: 5, label: "English (burned in)", language: "eng", isForced: true, source: .burnIn(streamIndex: 5))]
+        #expect(SubtitleCatalog.defaultOption(in: burned, audioLanguage: "eng") == nil)
     }
 }
 

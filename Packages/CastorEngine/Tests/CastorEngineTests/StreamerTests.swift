@@ -63,10 +63,115 @@ import Testing
             directory: URL(fileURLWithPath: "/tmp/out")
         )
         let joined = args.joined(separator: " ")
-        #expect(joined.contains("-hwaccel videotoolbox"))
-        #expect(joined.contains("-c:v h264_videotoolbox"))
+        // Frames stay on the GPU between decoder and encoder.
+        #expect(joined.contains("-hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld -i"))
+        #expect(joined.contains("-c:v h264_videotoolbox -profile:v high -b:v 12M -allow_sw 1"))
         #expect(joined.contains("-force_key_frames expr:gte(t,n_forced*6)"))
         #expect(!joined.contains("-tag:v hvc1"))
+        #expect(!joined.contains("-vf"))
+    }
+
+    private func args(
+        _ plan: PlayPlan,
+        capabilities: FFCapabilities = .init(hasAudioToolboxAAC: true, hasVideoToolboxScaler: true),
+        pipeline: FFmpegArgs.Pipeline = .hardware,
+        media: MediaInfo? = nil
+    ) -> String {
+        FFmpegArgs.hls(
+            media: media ?? hevcMKV, plan: plan, startSegment: 0, segmentDuration: 6,
+            directory: URL(fileURLWithPath: "/tmp/out"),
+            capabilities: capabilities, pipeline: pipeline
+        ).joined(separator: " ")
+    }
+
+    private func plan(
+        _ video: PlayPlan.VideoAction,
+        audio: PlayPlan.AudioAction = .copy,
+        scaled: PlayPlan.Size? = nil,
+        burnIn: Int? = nil
+    ) -> PlayPlan {
+        PlayPlan(
+            video: video, audio: audio, delivery: .hls, videoStreamIndex: 0, audioStreamIndex: 1,
+            scaledSize: scaled, burnInSubtitleStreamIndex: burnIn
+        )
+    }
+
+    @Test func tenBitSourcesEncodeToTenBitHEVC() {
+        let joined = args(plan(.encodeHEVC))
+        #expect(joined.contains("-c:v hevc_videotoolbox -profile:v main10 -tag:v hvc1 -b:v 10M -allow_sw 1"))
+        #expect(joined.contains("-hwaccel_output_format videotoolbox_vld"))
+
+        var eightBit = hevcMKV
+        eightBit.video[0] = VideoStream(index: 0, codec: "vp9", width: 3840, height: 2160, pixelFormat: "yuv420p")
+        let fourK = args(plan(.encodeHEVC), media: eightBit)
+        #expect(fourK.contains("-profile:v main -tag:v hvc1 -b:v 30M"))
+    }
+
+    @Test func scalingHappensOnTheGPUWhenItCan() {
+        let size = PlayPlan.Size(width: 1280, height: 720)
+        let gpu = args(plan(.encodeH264, scaled: size))
+        #expect(gpu.contains("-hwaccel_output_format videotoolbox_vld"))
+        #expect(gpu.contains("-vf scale_vt=w=1280:h=720"))
+        #expect(gpu.contains("-b:v 6M"))
+
+        // An ffmpeg without the GPU scaler: frames come down and scale on the CPU.
+        let noScaler = args(plan(.encodeH264, scaled: size), capabilities: .minimal)
+        #expect(noScaler.contains("-hwaccel videotoolbox -i"))
+        #expect(noScaler.contains("-vf scale=1280:720"))
+
+        // The software pipeline never asks the decoder for GPU frames.
+        let software = args(plan(.encodeH264, scaled: size), pipeline: .software)
+        #expect(!software.contains("-hwaccel"))
+        #expect(software.contains("-vf scale=1280:720"))
+    }
+
+    @Test func burnInOverlaysTheSubtitleStream() {
+        let joined = args(plan(.encodeH264, burnIn: 3))
+        #expect(joined.contains("-hwaccel videotoolbox -i"))
+        #expect(!joined.contains("videotoolbox_vld"))
+        #expect(joined.contains("-filter_complex [0:3]scale=1920:-2[sub];[0:0][sub]overlay=x=0:y=H-h:eof_action=pass:format=yuv420,format=nv12[v] -map [v] -map 0:1"))
+        #expect(!joined.contains("-map 0:0"))
+
+        // 10-bit HEVC output blends in 10 bits.
+        #expect(args(plan(.encodeHEVC, burnIn: 3)).contains("overlay=x=0:y=H-h:eof_action=pass:format=yuv420p10,format=p010le[v]"))
+    }
+
+    @Test func burnInAfterAGPUDownscaleDownloadsTheSmallFrames() {
+        let joined = args(plan(.encodeH264, scaled: .init(width: 1280, height: 720), burnIn: 3))
+        #expect(joined.contains("-hwaccel_output_format videotoolbox_vld"))
+        #expect(joined.contains("[0:0]scale_vt=w=1280:h=720,hwdownload,format=p010le[base];[0:3]scale=1280:-2[sub];[base][sub]overlay="))
+
+        let software = args(plan(.encodeH264, scaled: .init(width: 1280, height: 720), burnIn: 3), pipeline: .software)
+        #expect(software.contains("[0:0]scale=1280:720[base];[0:3]scale=1280:-2[sub];[base][sub]overlay="))
+    }
+
+    @Test func audioUsesAudioToolboxAndScalesBitrateWithChannels() {
+        #expect(args(plan(.copy, audio: .encodeAAC)).contains("-c:a aac_at -b:a 384k"))
+        #expect(args(plan(.copy, audio: .encodeAAC), capabilities: .minimal).contains("-c:a aac -b:a 384k"))
+        var stereo = hevcMKV
+        stereo.audio[0].channels = 2
+        #expect(args(plan(.copy, audio: .encodeAAC), media: stereo).contains("-b:a 192k"))
+        stereo.audio[0].channels = 8
+        #expect(args(plan(.copy, audio: .encodeAAC), media: stereo).contains("-b:a 512k"))
+    }
+
+    @Test func capabilitiesAreReadFromFFmpegListings() {
+        let encoders = """
+         V....D h264_videotoolbox    VideoToolbox H.264 Encoder (codec h264)
+         A....D aac                  AAC (Advanced Audio Coding)
+         A..... aac_at               aac (AudioToolbox) (codec aac)
+        """
+        let filters = """
+         TS overlay           VV->V      Overlay a video source on top of the input.
+         .. scale_vt          V->V       Scale Videotoolbox frames
+        """
+        #expect(FFCapabilities(encoderList: encoders, filterList: filters)
+            == .init(hasAudioToolboxAAC: true, hasVideoToolboxScaler: true))
+        // "aac" alone must not be mistaken for "aac_at", nor "scale" for "scale_vt".
+        #expect(FFCapabilities(
+            encoderList: " A....D aac                  AAC",
+            filterList: " .. scale             V->V       Scale the input video size"
+        ) == .minimal)
     }
 
     @Test func seekRestartOffsetsTimestamps() {

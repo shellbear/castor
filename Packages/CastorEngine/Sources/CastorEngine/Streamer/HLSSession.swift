@@ -55,9 +55,13 @@ public actor HLSSession {
     private let process = FFmpegProcess()
     private var currentStartSegment = 0
     private var started = false
+    private var capabilities = FFCapabilities.minimal
+    /// Starts on the GPU; drops to software once if that pipeline cannot
+    /// handle the source.
+    private var pipeline = FFmpegArgs.Pipeline.hardware
 
     public var mode: Mode {
-        plan.video == .encodeH264 ? .transcode : .remux
+        plan.video == .copy ? .remux : .transcode
     }
 
     public init(
@@ -80,6 +84,7 @@ public actor HLSSession {
     public func start() async throws {
         guard !started else { return }
         started = true
+        capabilities = await tools.capabilities()
         for subtitle in subtitles {
             let text = try String(contentsOf: subtitle.file, encoding: .utf8)
             try HLSPlaylist.webVTTForHLS(text).write(
@@ -187,7 +192,9 @@ public actor HLSSession {
             plan: plan,
             startSegment: segment,
             segmentDuration: segmentDuration,
-            directory: directory
+            directory: directory,
+            capabilities: capabilities,
+            pipeline: pipeline
         )
         try await process.start(tool: tools.ffmpeg, arguments: args)
     }
@@ -207,6 +214,13 @@ public actor HLSSession {
                url.lastPathComponent != "index.m3u8" || mode == .remux {
                 // ffmpeg died before producing anything.
                 let stderr = await process.lastErrorOutput
+                if mode == .transcode, pipeline == .hardware {
+                    // Typically a source VideoToolbox cannot decode, which
+                    // leaves the GPU filters without GPU frames.
+                    pipeline = .software
+                    try await launch(fromSegment: currentStartSegment)
+                    continue
+                }
                 if !stderr.isEmpty {
                     throw SessionError.ffmpegFailed(stderr)
                 }

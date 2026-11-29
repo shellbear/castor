@@ -79,6 +79,7 @@ final class AppState {
     private var hlsSession: HLSSession?
     private var activeFile: URL?
     private var activeAudioIndex: Int?
+    private var activeBurnInIndex: Int?
     private var loadedSubtitleIDs: Set<Int> = []
     private var lastSavedPosition: Double = .infinity
     private var pendingCast: PendingCast?
@@ -358,10 +359,11 @@ final class AppState {
                 forceTranscode: forceTranscode,
                 preferredAudioStreamIndex: selectedFile == file ? selectedAudioIndex : nil,
                 // Subtitles inside the stream need a stream to be inside of.
-                forceHLS: !renditions.isEmpty
+                forceHLS: !renditions.isEmpty,
+                burnInSubtitleStreamIndex: selectedFile == file ? selectedBurnInIndex : nil
             )
         )
-        Self.log.info("Plan: video \(String(describing: plan.video), privacy: .public), audio \(String(describing: plan.audio), privacy: .public), delivery \(String(describing: plan.delivery), privacy: .public)")
+        Self.log.info("Plan: \(plan.summary, privacy: .public)")
 
         await stopSession()
 
@@ -433,6 +435,7 @@ final class AppState {
             backend = .chromecast(client, device)
             activeFile = file
             activeAudioIndex = media.plan.audioStreamIndex
+            activeBurnInIndex = media.plan.burnInSubtitleStreamIndex
             loadedSubtitleIDs = Set(subtitleTracks.map(\.id))
             activeSubtitleDirectory = subtitleTracks.isEmpty ? nil : subtitleDirectory
             lastSavedPosition = .infinity
@@ -505,6 +508,7 @@ final class AppState {
             backend = .airplay
             activeFile = file
             activeAudioIndex = media.plan.audioStreamIndex
+            activeBurnInIndex = media.plan.burnInSubtitleStreamIndex
             loadedSubtitleIDs = Set(renditions.map(\.id))
             activeSubtitleDirectory = renditions.isEmpty ? nil : subtitleDirectory
             lastSavedPosition = .infinity
@@ -559,8 +563,22 @@ final class AppState {
         reloadPlayback()
     }
 
+    /// The picture subtitle track the current choice wants drawn into the video.
+    private var selectedBurnInIndex: Int? {
+        subtitleOptions.first { $0.id == selectedSubtitleID }?.burnInStreamIndex
+    }
+
     private func subtitleSelectionChanged() {
         guard isPlayingSelectedFile, let backend else { return }
+        if selectedBurnInIndex != activeBurnInIndex {
+            // Burned-in subtitles are part of the picture: turning them on,
+            // off, or changing them means encoding the video again.
+            reloadPlayback()
+            return
+        }
+        if selectedBurnInIndex != nil {
+            return
+        }
         if let id = selectedSubtitleID, !loadedSubtitleIDs.contains(id) {
             // Converted after the video was loaded: load again with it.
             reloadPlayback()
@@ -798,6 +816,7 @@ final class AppState {
         backend = nil
         activeFile = nil
         activeAudioIndex = nil
+        activeBurnInIndex = nil
         loadedSubtitleIDs = []
         playback = nil
         hlsSession = nil

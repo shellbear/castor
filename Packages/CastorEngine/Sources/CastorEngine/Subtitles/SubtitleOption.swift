@@ -4,8 +4,13 @@ import Foundation
 /// a subtitle file sitting next to it.
 public struct SubtitleOption: Sendable, Equatable, Identifiable {
     public enum Source: Sendable, Equatable {
+        /// A text track inside the video file.
         case embedded(streamIndex: Int)
+        /// A subtitle file next to the video.
         case sidecar(URL)
+        /// A picture-based track inside the video file (Blu-ray, DVD): it is
+        /// drawn into the video, which means re-encoding it.
+        case burnIn(streamIndex: Int)
     }
 
     /// Stable within one video; also the track id receivers are given.
@@ -21,6 +26,12 @@ public struct SubtitleOption: Sendable, Equatable, Identifiable {
         self.language = language
         self.isForced = isForced
         self.source = source
+    }
+
+    /// The stream to draw into the picture, for picture-based subtitles.
+    public var burnInStreamIndex: Int? {
+        if case .burnIn(let streamIndex) = source { return streamIndex }
+        return nil
     }
 }
 
@@ -38,7 +49,7 @@ public enum SubtitleCatalog {
         siblingFileNames: [String],
         locale: Locale = .current
     ) -> [SubtitleOption] {
-        var options = media.subtitles.filter(\.isTextBased).map { track in
+        var options = media.subtitles.filter { $0.isTextBased || $0.isBitmapBased }.map { track in
             SubtitleOption(
                 id: track.index,
                 label: label(
@@ -47,10 +58,12 @@ public enum SubtitleCatalog {
                     isForced: track.isForced,
                     fallback: "Track \(track.index)",
                     locale: locale
-                ),
+                ) + (track.isBitmapBased ? " (burned in)" : ""),
                 language: track.language,
                 isForced: track.isForced,
-                source: .embedded(streamIndex: track.index)
+                source: track.isBitmapBased
+                    ? .burnIn(streamIndex: track.index)
+                    : .embedded(streamIndex: track.index)
             )
         }
 
@@ -97,7 +110,9 @@ public enum SubtitleCatalog {
     /// The option to turn on without being asked: a forced track (signs,
     /// foreign dialogue) in the audio's language, else any forced track.
     public static func defaultOption(in options: [SubtitleOption], audioLanguage: String?) -> SubtitleOption? {
-        let forced = options.filter(\.isForced)
+        // Burned-in tracks cost a re-encode of the whole video; that is the
+        // viewer's call, never a default.
+        let forced = options.filter { $0.isForced && $0.burnInStreamIndex == nil }
         if let audioLanguage, let match = forced.first(where: { $0.language == audioLanguage }) {
             return match
         }

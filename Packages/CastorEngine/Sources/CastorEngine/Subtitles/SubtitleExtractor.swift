@@ -33,6 +33,9 @@ public struct SubtitleExtractor: Sendable {
                 embedded.append((option.id, streamIndex, output))
             case .sidecar(let file):
                 sidecars.append((option.id, file, output))
+            case .burnIn:
+                // Drawn into the video by the transcode; nothing to convert.
+                continue
             }
         }
 
