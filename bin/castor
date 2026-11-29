@@ -1,0 +1,95 @@
+#!/bin/sh
+# castor: command-line front door for the Castor menu bar app.
+#
+# Castor itself is a menu bar app with no terminal interface; this launcher
+# opens it and forwards the castor:// commands to it. It expects Castor.app
+# next to itself (release archive, `make install`) or one level up (Homebrew
+# keg: bin/castor and Castor.app in the keg root).
+set -eu
+
+usage() {
+  cat <<'USAGE'
+usage: castor                               open Castor in the menu bar
+       castor cast <video> [--device NAME]  pick a video; start casting if NAME
+                                            is a device Castor has already found
+       castor toggle                        play or pause
+       castor stop                          stop playback
+       castor resume-last                   resume the last unfinished video
+       castor --version
+USAGE
+}
+
+self="$(realpath "$0")"
+here="$(dirname "$self")"
+app=""
+for candidate in "$here/Castor.app" "$here/../Castor.app" /Applications/Castor.app "$HOME/Applications/Castor.app"; do
+  if [ -d "$candidate" ]; then
+    app="$candidate"
+    break
+  fi
+done
+if [ -z "$app" ]; then
+  echo "castor: Castor.app not found next to $self" >&2
+  exit 1
+fi
+
+# Percent-encode every byte, so any path or device name survives the URL.
+urlencode() {
+  printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/\(..\)/%\1/g'
+}
+
+send() {
+  open -a "$app" "castor://$1"
+}
+
+case "${1:-}" in
+  "")
+    open -a "$app"
+    ;;
+  --version|-v)
+    plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist"
+    ;;
+  --help|-h|help)
+    usage
+    ;;
+  cast)
+    shift
+    video=""
+    device=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --device)
+          [ $# -ge 2 ] || { usage >&2; exit 64; }
+          device="$2"
+          shift 2
+          ;;
+        -*)
+          usage >&2
+          exit 64
+          ;;
+        *)
+          [ -z "$video" ] || { usage >&2; exit 64; }
+          video="$1"
+          shift
+          ;;
+      esac
+    done
+    [ -n "$video" ] || { usage >&2; exit 64; }
+    if [ ! -f "$video" ]; then
+      echo "castor: no such file: $video" >&2
+      exit 1
+    fi
+    video="$(realpath "$video")"
+    query="path=$(urlencode "$video")"
+    [ -z "$device" ] || query="$query&device=$(urlencode "$device")"
+    send "cast?$query"
+    ;;
+  toggle|stop|resume-last)
+    [ $# -eq 1 ] || { usage >&2; exit 64; }
+    send "$1"
+    ;;
+  *)
+    usage >&2
+    exit 64
+    ;;
+esac

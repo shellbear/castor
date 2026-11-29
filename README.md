@@ -1,4 +1,7 @@
-# Castor 🦫
+<h1 align="center">
+  <img src="docs/icon.png" width="128" height="128" alt="Castor app icon: a close-up beaver face with two big front teeth"><br>
+  Castor
+</h1>
 
 **Stream any video from your Mac to Apple TV, Chromecast, and Smart TVs — native, fast, open source.**
 
@@ -7,10 +10,51 @@ your TV at the highest quality the device can decode — bit-exact original
 streams whenever possible, Apple Silicon hardware encoding when conversion is
 unavoidable.
 
+[![Latest release](https://img.shields.io/github/v/release/shellbear/castor?sort=semver&color=blue)](https://github.com/shellbear/castor/releases/latest)
 [![CI](https://github.com/shellbear/castor/actions/workflows/ci.yml/badge.svg)](https://github.com/shellbear/castor/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)](https://github.com/shellbear/castor/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/shellbear/castor?color=informational)](LICENSE)
 
-> ⚠️ **Early development (v0.1).** The core works; edges are rough. Issues and
-> PRs welcome.
+> ⚠️ **Early development.** The core works; edges are rough. Issues and PRs
+> welcome.
+
+## Install
+
+### Homebrew
+
+```bash
+brew install shellbear/tap/castor
+castor            # opens Castor in the menu bar
+```
+
+This also installs [ffmpeg](https://ffmpeg.org), which Castor uses to read and
+convert videos.
+
+### Download a build
+
+Latest release — a universal build, or a smaller per-arch slice:
+
+| Mac | Download |
+|---|---|
+| Apple Silicon | [`castor-arm64.tar.gz`](https://github.com/shellbear/castor/releases/latest/download/castor-arm64.tar.gz) |
+| Intel | [`castor-x86_64.tar.gz`](https://github.com/shellbear/castor/releases/latest/download/castor-x86_64.tar.gz) |
+| Universal | [`castor-universal.tar.gz`](https://github.com/shellbear/castor/releases/latest/download/castor-universal.tar.gz) |
+
+The builds are ad-hoc signed, so clear the quarantine flag on first run:
+
+```bash
+tar -xzf castor-*.tar.gz                           # → castor + Castor.app (keep them together)
+xattr -dr com.apple.quarantine castor Castor.app   # ad-hoc signed → clear Gatekeeper
+brew install ffmpeg                                # Castor looks for Homebrew's ffmpeg
+```
+
+Every release ships SHA-256 checksums; see the
+[releases page](https://github.com/shellbear/castor/releases) for all versions.
+
+### From source
+
+See [Building](#building); `make install` puts `castor` and `Castor.app` into
+your Homebrew prefix (or `/usr/local`).
 
 ## Features
 
@@ -29,8 +73,8 @@ unavoidable.
   side-loaded; forced tracks enabled automatically to match the audio language
 - ⏯️ **Resumable** — progress is saved continuously; quit mid-movie and pick
   up where you left off, on any device
-- 🔗 **Scriptable** — `castor://` URL scheme (`cast`, `toggle`, `stop`,
-  `resume-last`) for Raycast, Shortcuts, or shell scripts
+- 🔗 **Scriptable** — a `castor` command and a `castor://` URL scheme (`cast`,
+  `toggle`, `stop`, `resume-last`) for Raycast, Shortcuts, or shell scripts
 
 ## How it works
 
@@ -65,8 +109,25 @@ LAN doesn't care.
 ## Requirements
 
 - macOS 14+
-- [ffmpeg](https://ffmpeg.org): `brew install ffmpeg` (bundled, signed
-  binaries are on the roadmap)
+- [ffmpeg](https://ffmpeg.org): the Homebrew formula installs it for you;
+  otherwise `brew install ffmpeg` (bundled, signed binaries are on the roadmap)
+
+## From the terminal
+
+The `castor` command opens the app and forwards commands to it:
+
+```bash
+castor                                         # open Castor in the menu bar
+castor cast ~/Movies/film.mkv                  # pick a video
+castor cast film.mkv --device "Living Room TV" # ...and start casting to a device Castor has already found
+castor toggle                                  # play or pause
+castor stop
+castor resume-last                             # resume the last unfinished video
+```
+
+The same commands exist as URLs (`castor://toggle`,
+`castor://cast?path=/path/to/film.mkv&device=Living%20Room%20TV`) for
+Shortcuts and Raycast.
 
 ## Building
 
@@ -76,6 +137,10 @@ git clone https://github.com/shellbear/castor && cd castor
 make build   # generates Castor.xcodeproj, builds the app
 make run
 ```
+
+`make install` builds the release app and installs `castor` + `Castor.app`
+into your Homebrew prefix (`make install PREFIX=~/.local` installs elsewhere);
+`make app` just builds them into `build/release/`.
 
 `make test` runs the engine test suite (protocol codec, planner matrix, HTTP
 range serving, HLS session integration).
@@ -103,6 +168,17 @@ Packages/CastorEngine/
 
 Everything protocol-shaped is unit-tested; `CastorEngine` never imports UI
 frameworks.
+
+## Releasing
+
+`MARKETING_VERSION` in `project.yml` is the single source of truth for the
+version, and `CHANGELOG.md` for the release notes. To release: bump the
+version, rename `[Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, commit, then run
+`make release`. It tags and pushes, waits for the Release workflow to publish
+the universal and per-arch archives, then points the Homebrew tap
+(`shellbear/tap/castor`) at them. CI cannot push to the tap, so that last step
+runs with your own git credentials; `./scripts/update-tap.sh --dry-run` shows
+the formula change first.
 
 ## Roadmap
 

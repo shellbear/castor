@@ -34,6 +34,8 @@ targets:
       properties:
         CFBundleName: Castor
         CFBundleDisplayName: Castor
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
         LSMinimumSystemVersion: "14.0"
         NSLocalNetworkUsageDescription: >-

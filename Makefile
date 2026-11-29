@@ -1,7 +1,11 @@
+# Task front-door. `make install` builds the release app and puts the launcher +
+# app bundle on your PATH (Homebrew prefix when available, /usr/local otherwise).
+PREFIX ?= $(shell brew --prefix 2>/dev/null || echo /usr/local)
+BINDIR  = $(PREFIX)/bin
 BUILD_DIR := build
 APP := $(BUILD_DIR)/Build/Products/Debug/Castor.app
 
-.PHONY: project build test run clean
+.PHONY: project build test run app universal install uninstall release clean
 
 project: project.yml
 	xcodegen generate
@@ -15,6 +19,30 @@ test:
 
 run: build
 	open $(APP)
+
+# Release build in build/release: Castor.app with the `castor` launcher next
+# to it. Keep the two together; the launcher opens the sibling bundle.
+app:
+	./scripts/package-app.sh
+
+universal:
+	./scripts/package-app.sh --universal
+
+install: app
+	install -d "$(BINDIR)"
+	install $(BUILD_DIR)/release/castor "$(BINDIR)/castor"
+	rm -rf "$(BINDIR)/Castor.app"
+	cp -R $(BUILD_DIR)/release/Castor.app "$(BINDIR)/Castor.app"
+	@echo "installed $(BINDIR)/castor"
+
+uninstall:
+	rm -f "$(BINDIR)/castor"
+	rm -rf "$(BINDIR)/Castor.app"
+
+# Tag + push the version in project.yml, wait for CI to publish the GitHub
+# release, then update the Homebrew tap. Bump the version and CHANGELOG first.
+release:
+	./scripts/release.sh
 
 clean:
 	rm -rf $(BUILD_DIR) Castor.xcodeproj

@@ -21,3 +21,11 @@ jobs:
             CODE_SIGNING_ALLOWED=NO build
       - name: Engine tests
         run: swift test --package-path Packages/CastorEngine
+      # Smoke: the release packaging the Release workflow relies on still
+      # produces a universal, signed bundle whose launcher reports the version.
+      - name: Package the release app
+        run: |
+          ./scripts/package-app.sh --universal
+          lipo -archs build/release/Castor.app/Contents/MacOS/Castor
+          codesign --verify --strict build/release/Castor.app
+          build/release/castor --version

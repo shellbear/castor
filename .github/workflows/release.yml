@@ -1,0 +1,63 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      # Fail before the build if CHANGELOG.md has no section for this tag.
+      - name: Extract release notes from CHANGELOG.md
+        run: ./scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/release-notes.md"
+      # The app reports project.yml's version; a tag that disagrees would ship
+      # archives whose name and contents contradict each other.
+      - name: Check the tag matches project.yml
+        run: |
+          version="$(sed -n 's/^ *MARKETING_VERSION: *//p' project.yml | tr -d '" ')"
+          test "v$version" = "$GITHUB_REF_NAME"
+      - name: Install build tools
+        run: brew install xcodegen ffmpeg
+      - name: Engine tests
+        run: swift test --package-path Packages/CastorEngine
+      - name: Build universal app
+        run: ./scripts/package-app.sh --universal
+      - name: Archive (universal + thin per-arch)
+        run: |
+          cd build/release
+          # Universal: the fallback + manual-download artifact.
+          tar -czf "castor-${GITHUB_REF_NAME}-universal.tar.gz" castor Castor.app
+          # Thin slices: half the size; brew serves these via on_arm/on_intel.
+          for arch in arm64 x86_64; do
+            mkdir -p "thin-$arch"
+            cp castor "thin-$arch/castor"
+            cp -R Castor.app "thin-$arch/Castor.app"
+            lipo Castor.app/Contents/MacOS/Castor -thin "$arch" -output "thin-$arch/Castor.app/Contents/MacOS/Castor"
+            codesign --force --sign - "thin-$arch/Castor.app"
+            tar -czf "castor-${GITHUB_REF_NAME}-${arch}.tar.gz" -C "thin-$arch" castor Castor.app
+          done
+          shasum -a 256 castor-*.tar.gz | tee checksums.txt
+          # Version-less aliases so the README can link
+          # releases/latest/download/castor-<arch>.tar.gz without hardcoding a
+          # version. Copied after checksums.txt so it stays version-scoped (the
+          # Homebrew tap reads the versioned names); the upload glob picks these up.
+          for arch in universal arm64 x86_64; do
+            cp "castor-${GITHUB_REF_NAME}-${arch}.tar.gz" "castor-${arch}.tar.gz"
+          done
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            build/release/castor-*.tar.gz \
+            build/release/checksums.txt \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --generate-notes
