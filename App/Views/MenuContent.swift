@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MenuContent: View {
     @Environment(AppState.self) private var appState
+    @State private var showsSettings = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -14,14 +15,15 @@ struct MenuContent: View {
                 Divider()
             }
 
-            if appState.playback == nil, !appState.continueWatching.isEmpty {
-                continueWatchingSection
-                Divider()
-            }
-
-            fileSection
+            PlaylistView()
             audioSection
             subtitleSection
+
+            if appState.playback == nil, !appState.continueWatching.isEmpty {
+                Divider()
+                continueWatchingSection
+            }
+
             Divider()
             deviceSection
 
@@ -29,6 +31,7 @@ struct MenuContent: View {
                 Text(error)
                     .font(.caption)
                     .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if appState.ffmpegMissing {
                 Text("ffmpeg not found — install it with `brew install ffmpeg`.")
@@ -36,21 +39,45 @@ struct MenuContent: View {
                     .foregroundStyle(.orange)
             }
 
-            Divider()
-            settingsSection
-
-            Divider()
-            Button("Quit Castor") {
-                NSApplication.shared.terminate(nil)
+            if showsSettings {
+                Divider()
+                settingsSection
             }
-            .keyboardShortcut("q")
         }
         .padding(12)
-        .frame(width: 320)
+        .frame(width: 330)
         .dropDestination(for: URL.self) { urls, _ in
-            guard let file = urls.first(where: \.isFileURL) else { return false }
-            appState.selectFile(file)
+            let files = urls.filter(\.isFileURL)
+            guard !files.isEmpty else { return false }
+            appState.add(files)
             return true
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text("Castor").font(.headline)
+            Text(appState.appVersion)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button {
+                showsSettings.toggle()
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .buttonStyle(.plain)
+            .help("Settings")
+            .accessibilityLabel("Settings")
+            Button {
+                NSApplication.shared.terminate(nil)
+            } label: {
+                Image(systemName: "power")
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("q")
+            .help("Quit Castor")
+            .accessibilityLabel("Quit Castor")
         }
     }
 
@@ -111,45 +138,24 @@ struct MenuContent: View {
             .pickerStyle(.menu)
             .controlSize(.small)
             .disabled(appState.isConnecting)
+            if appState.subtitleOptions.first(where: { $0.id == appState.selectedSubtitleID })?.burnInStreamIndex != nil {
+                Text("Picture subtitles are drawn into the video, so it is re-encoded.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
     private var settingsSection: some View {
         @Bindable var appState = appState
-        return Toggle("Always transcode (compatibility mode)", isOn: $appState.forceTranscode)
-            .font(.caption)
-            .toggleStyle(.checkbox)
-    }
-
-    private var header: some View {
-        HStack {
-            Image(systemName: "play.tv")
-            Text("Castor").font(.headline)
-            Spacer()
-            Text(appState.appVersion)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 6) {
+            Toggle("Play the next video automatically", isOn: $appState.playsNextAutomatically)
+            Toggle("Open Castor at login", isOn: $appState.opensAtLogin)
+            Toggle("Always re-encode (compatibility mode)", isOn: $appState.forceTranscode)
         }
-    }
-
-    private var fileSection: some View {
-        HStack {
-            if let file = appState.selectedFile {
-                Image(systemName: "film")
-                Text(file.lastPathComponent)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer()
-                Button("Change…") { appState.openFilePicker() }
-                    .controlSize(.small)
-            } else {
-                Button {
-                    appState.openFilePicker()
-                } label: {
-                    Label("Open Video…", systemImage: "folder")
-                }
-            }
-        }
+        .font(.caption)
+        .toggleStyle(.checkbox)
     }
 
     private var deviceSection: some View {
@@ -187,11 +193,6 @@ struct MenuContent: View {
                     .buttonStyle(.plain)
                     .disabled(appState.selectedFile == nil || appState.isConnecting)
                 }
-                if appState.selectedFile == nil {
-                    Text("Open a video to enable casting.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
             }
 
             HStack(spacing: 8) {
@@ -212,6 +213,12 @@ struct MenuContent: View {
                     .frame(width: 22, height: 22)
             }
 
+            if appState.selectedFile == nil {
+                Text("Add a video to start casting.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
             if appState.isConnecting {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
@@ -219,6 +226,105 @@ struct MenuContent: View {
                 }
             }
         }
+    }
+}
+
+/// The videos lined up to play, with the selected one marked.
+struct PlaylistView: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Playlist")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if appState.queue.count > 1 {
+                    Button("Clear") { appState.clearQueue() }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(.tint)
+                }
+                Button {
+                    appState.openFilePicker()
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.plain)
+                .help("Add videos or a folder")
+                .accessibilityLabel("Add videos")
+            }
+
+            if appState.queue.isEmpty {
+                Button {
+                    appState.openFilePicker()
+                } label: {
+                    Label("Open Video…", systemImage: "folder")
+                }
+                Text("Or drop videos or a folder here.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else if appState.queue.count > 6 {
+                ScrollView {
+                    rows
+                }
+                .frame(height: 6 * 26)
+            } else {
+                rows
+            }
+        }
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(appState.queue) { item in
+                PlaylistRow(item: item, isCurrent: item.url == appState.selectedFile)
+            }
+        }
+    }
+}
+
+private struct PlaylistRow: View {
+    @Environment(AppState.self) private var appState
+    let item: AppState.QueueItem
+    let isCurrent: Bool
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: isCurrent ? "play.fill" : "film")
+                .font(.caption)
+                .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .frame(width: 14)
+            Text(item.title)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .fontWeight(isCurrent ? .medium : .regular)
+            Spacer(minLength: 4)
+            if isHovered {
+                Button {
+                    appState.remove(item)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                }
+                .buttonStyle(.plain)
+                .help("Remove from the playlist")
+                .accessibilityLabel("Remove \(item.title)")
+            } else if let duration = item.duration, duration > 0 {
+                Text(Timestamp.text(duration))
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(height: 24)
+        .contentShape(Rectangle())
+        .onTapGesture { appState.choose(item) }
+        .onHover { isHovered = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
     }
 }
 
@@ -244,7 +350,7 @@ struct NowPlayingView: View {
                 if let duration = playback.duration, duration > 0 {
                     Slider(
                         value: Binding(
-                            get: { playback.position },
+                            get: { min(playback.position, duration) },
                             set: { appState.playback?.position = $0 }
                         ),
                         in: 0...duration
@@ -254,24 +360,22 @@ struct NowPlayingView: View {
                             appState.seek(to: appState.playback?.position ?? 0)
                         }
                     }
+                    .accessibilityLabel("Position")
                     HStack {
-                        Text(Self.timestamp(playback.position))
+                        Text(Timestamp.text(playback.position))
                         Spacer()
-                        Text(Self.timestamp(duration))
+                        Text(Timestamp.text(duration))
                     }
                     .font(.caption2)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                 }
 
-                HStack(spacing: 16) {
-                    Button {
-                        appState.skip(by: -10)
-                    } label: {
-                        Image(systemName: "gobackward.10")
+                HStack(spacing: 14) {
+                    if appState.previousInQueue != nil {
+                        control("backward.end.fill", "Previous video") { appState.playPrevious() }
                     }
-                    .buttonStyle(.plain)
-                    .help("Back 10 seconds")
-
+                    control("gobackward.10", "Back 10 seconds") { appState.skip(by: -10) }
                     Button {
                         appState.togglePlayPause()
                     } label: {
@@ -280,22 +384,12 @@ struct NowPlayingView: View {
                     }
                     .buttonStyle(.plain)
                     .help(playback.state == .playing ? "Pause" : "Play")
-
-                    Button {
-                        appState.skip(by: 30)
-                    } label: {
-                        Image(systemName: "goforward.30")
+                    .accessibilityLabel(playback.state == .playing ? "Pause" : "Play")
+                    control("goforward.30", "Forward 30 seconds") { appState.skip(by: 30) }
+                    if appState.nextInQueue != nil {
+                        control("forward.end.fill", "Next video") { appState.playNext() }
                     }
-                    .buttonStyle(.plain)
-                    .help("Forward 30 seconds")
-
-                    Button {
-                        appState.stopPlayback()
-                    } label: {
-                        Image(systemName: "stop.fill")
-                    }
-                    .buttonStyle(.plain)
-                    .help("Stop")
+                    control("stop.fill", "Stop") { appState.stopPlayback() }
 
                     Spacer()
 
@@ -330,8 +424,20 @@ struct NowPlayingView: View {
         }
     }
 
-    private static func timestamp(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded())
+    private func control(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+enum Timestamp {
+    /// "1:23:45" or "4:05".
+    static func text(_ seconds: Double) -> String {
+        let total = Int(max(seconds, 0).rounded())
         let h = total / 3600, m = (total % 3600) / 60, s = total % 60
         return h > 0
             ? String(format: "%d:%02d:%02d", h, m, s)

@@ -20,6 +20,15 @@ final class AppState {
         var isAdjustingVolume = false
     }
 
+    /// A video waiting in the playlist.
+    struct QueueItem: Identifiable, Equatable {
+        let id = UUID()
+        let url: URL
+        /// Seconds, once the file has been read.
+        var duration: Double?
+        var title: String { url.deletingPathExtension().lastPathComponent }
+    }
+
     private enum Backend {
         case chromecast(CastClient, CastDevice)
         case airplay
@@ -47,7 +56,11 @@ final class AppState {
     /// What the "connecting" wait is currently spent on.
     private(set) var connectingStatus = "Connecting…"
     private(set) var continueWatching: [HistoryEntry] = []
-    var playback: Playback?
+    /// The playlist. The selected video is one of its entries.
+    private(set) var queue: [QueueItem] = []
+    var playback: Playback? {
+        didSet { publishNowPlaying() }
+    }
     var errorMessage: String?
     var ffmpegMissing = false
 
@@ -69,6 +82,20 @@ final class AppState {
         didSet { UserDefaults.standard.set(forceTranscode, forKey: "forceTranscode") }
     }
 
+    /// When a video ends, start the next one in the playlist.
+    var playsNextAutomatically: Bool = UserDefaults.standard.object(forKey: "playsNextAutomatically") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(playsNextAutomatically, forKey: "playsNextAutomatically") }
+    }
+
+    var opensAtLogin: Bool = LoginItem.isWanted {
+        didSet {
+            guard opensAtLogin != oldValue, opensAtLogin != LoginItem.isWanted else { return }
+            if let problem = LoginItem.set(opensAtLogin) {
+                errorMessage = problem
+            }
+        }
+    }
+
     private let server = StreamServer()
     private let history = HistoryStore()
     private var serverStarted = false
@@ -84,6 +111,8 @@ final class AppState {
     private var lastSavedPosition: Double = .infinity
     private var pendingCast: PendingCast?
     private var sleepActivity: (any NSObjectProtocol)?
+    private let nowPlaying = NowPlayingBridge()
+    private var durationTask: Task<Void, Never>?
 
     /// Converted subtitles for the selected file: nil until conversion ends.
     private var preparedSubtitles: [Int: URL]?
@@ -104,17 +133,141 @@ final class AppState {
             }
         }
         Task { await refreshHistory() }
+        LoginItem.restoreIfNeeded()
+        nowPlaying.install(.init(
+            setPlaying: { [weak self] in self?.setPlaying($0) },
+            toggle: { [weak self] in self?.togglePlayPause() },
+            stop: { [weak self] in self?.stopPlayback() },
+            skip: { [weak self] in self?.skip(by: $0) },
+            seek: { [weak self] in
+                self?.playback?.position = $0
+                self?.seek(to: $0)
+            },
+            next: { [weak self] in self?.playNext() },
+            previous: { [weak self] in self?.playPrevious() }
+        ))
+    }
+
+    private func publishNowPlaying() {
+        nowPlaying.update(playback.map {
+            .init(
+                title: $0.title,
+                deviceName: $0.deviceName,
+                isPlaying: $0.state == .playing || $0.state == .buffering,
+                position: $0.position,
+                duration: $0.duration,
+                hasNext: nextInQueue != nil,
+                hasPrevious: previousInQueue != nil
+            )
+        })
+    }
+
+    // MARK: - Playlist
+
+    /// Adds videos (and the videos inside folders) to the playlist. The first
+    /// new one becomes the selection when nothing is selected yet.
+    func add(_ urls: [URL]) {
+        let videos = VideoFiles.expand(urls)
+        guard !videos.isEmpty else { return }
+        for url in videos where !queue.contains(where: { $0.url == url }) {
+            queue.append(QueueItem(url: url))
+        }
+        if selectedFile == nil, let first = videos.first {
+            selectFile(first)
+        }
+        loadMissingDurations()
+    }
+
+    /// Selects a playlist entry; while something plays, plays it there.
+    func choose(_ item: QueueItem) {
+        guard item.url != activeFile || playback == nil else { return }
+        guard FileManager.default.fileExists(atPath: item.url.path) else {
+            errorMessage = "File no longer exists: \(item.title)"
+            queue.removeAll { $0.id == item.id }
+            return
+        }
+        let playingOn = playback == nil ? nil : backend
+        selectFile(item.url)
+        if let playingOn {
+            start(item.url, on: playingOn)
+        }
+    }
+
+    func remove(_ item: QueueItem) {
+        queue.removeAll { $0.id == item.id }
+        publishNowPlaying()
+    }
+
+    func clearQueue() {
+        // What is selected or playing stays; the rest goes.
+        queue.removeAll { $0.url != selectedFile && $0.url != activeFile }
+        publishNowPlaying()
+    }
+
+    private var queuePosition: Int? {
+        let current = activeFile ?? selectedFile
+        return queue.firstIndex { $0.url == current }
+    }
+
+    var nextInQueue: QueueItem? {
+        guard let index = queuePosition, index + 1 < queue.count else { return nil }
+        return queue[index + 1]
+    }
+
+    var previousInQueue: QueueItem? {
+        guard let index = queuePosition, index > 0 else { return nil }
+        return queue[index - 1]
+    }
+
+    func playNext() {
+        if let next = nextInQueue { choose(next) }
+    }
+
+    func playPrevious() {
+        if let previous = previousInQueue { choose(previous) }
+    }
+
+    private func start(_ file: URL, on backend: Backend) {
+        switch backend {
+        case .chromecast(_, let device):
+            Task { await startCast(file: file, device: device, startAt: nil) }
+        case .airplay:
+            Task { await startAirPlaySession(file: file, startAt: nil) }
+        }
+    }
+
+    /// Reads the length of playlist entries that do not have one yet, one
+    /// file at a time so a long playlist never floods the disk.
+    private func loadMissingDurations() {
+        guard durationTask == nil, let tools = FFTools.locate() else { return }
+        durationTask = Task { [weak self] in
+            while let self, let item = self.queue.first(where: { $0.duration == nil }) {
+                let info = try? await MediaProber(tools: tools).probe(item.url)
+                guard let index = self.queue.firstIndex(where: { $0.id == item.id }) else { continue }
+                // Zero marks "could not be read", so it is not tried again.
+                self.queue[index].duration = info?.durationSeconds ?? 0
+            }
+            self?.durationTask = nil
+        }
     }
 
     // MARK: - File selection
 
     func openFilePicker() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = Self.videoTypes
-        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = Self.videoTypes + [.folder]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.message = "Choose videos, or a folder of them, to add to the playlist."
         NSApp.activate(ignoringOtherApps: true)
-        if panel.runModal() == .OK, let url = panel.url {
-            selectFile(url)
+        if panel.runModal() == .OK {
+            let hadSelection = selectedFile != nil
+            add(panel.urls)
+            // Picking a single video means "this one", not "queue it for later".
+            if hadSelection, playback == nil, panel.urls.count == 1,
+               let only = VideoFiles.expand(panel.urls).first {
+                selectFile(only)
+            }
         }
     }
 
@@ -127,6 +280,11 @@ final class AppState {
     }()
 
     func selectFile(_ url: URL) {
+        let url = url.standardizedFileURL
+        if !queue.contains(where: { $0.url == url }) {
+            queue.append(QueueItem(url: url))
+            loadMissingDurations()
+        }
         selectedFile = url
         selectedMediaInfo = nil
         subtitleOptions = []
@@ -156,6 +314,9 @@ final class AppState {
         guard selectedFile == url, !Task.isCancelled else { return }
 
         selectedMediaInfo = info
+        if let index = queue.firstIndex(where: { $0.url == url }) {
+            queue[index].duration = info.durationSeconds
+        }
         let audio = Planner.selectAudio(from: info, preferred: nil)
         selectedAudioIndex = audio?.index
         let options = SubtitleCatalog.options(
@@ -714,7 +875,18 @@ final class AppState {
         if let message {
             errorMessage = message
         }
-        Task { await stopSession(notifyDevice: false, finished: finished) }
+        // Read before the session is torn down: where it played, what follows.
+        let endedOn = backend
+        let next = finished && playsNextAutomatically ? nextInQueue : nil
+        Task {
+            await stopSession(notifyDevice: false, finished: finished)
+            guard let next, let endedOn, playback == nil, !isConnecting,
+                  FileManager.default.fileExists(atPath: next.url.path)
+            else { return }
+            Self.log.info("Playing the next video in the playlist")
+            selectFile(next.url)
+            start(next.url, on: endedOn)
+        }
     }
 
     // MARK: - Staying awake
@@ -754,6 +926,12 @@ final class AppState {
                 airplay.play()
             }
         }
+    }
+
+    /// Play or pause explicitly (media keys send one or the other).
+    func setPlaying(_ playing: Bool) {
+        guard let playback, (playback.state == .playing) != playing else { return }
+        togglePlayPause()
     }
 
     func seek(to seconds: Double) {
@@ -858,3 +1036,41 @@ final class AppState {
         }
     }
 }
+
+#if DEBUG
+extension AppState {
+    /// Fills the menu with a film in progress, for layout snapshots
+    /// (`CASTOR_UI_SNAPSHOT=/path.png`, see AppDelegate).
+    func loadSnapshotFixture(playing: Bool) {
+        let folder = URL(fileURLWithPath: "/Films/Series")
+        let names = ["Twin Peaks S01E01.mkv", "Twin Peaks S01E02.mkv", "Twin Peaks S01E03.mkv", "Les reportages de Vincent Lagaf - le péril jeune.mkv"]
+        queue = names.enumerated().map { index, name in
+            QueueItem(url: folder.appendingPathComponent(name), duration: [2827, 3251, 2806, 4891][index])
+        }
+        selectedFile = queue[1].url
+        selectedMediaInfo = MediaInfo(
+            url: queue[1].url,
+            container: "matroska,webm",
+            durationSeconds: 3251,
+            video: [VideoStream(index: 0, codec: "hevc", width: 1920, height: 1080, pixelFormat: "yuv420p10le")],
+            audio: [
+                AudioStream(index: 1, codec: "eac3", channels: 6, language: "eng", isDefault: true),
+                AudioStream(index: 2, codec: "aac", channels: 2, language: "fre"),
+            ],
+            subtitles: []
+        )
+        selectedAudioIndex = 1
+        subtitleOptions = [
+            SubtitleOption(id: 3, label: "English", language: "eng", source: .embedded(streamIndex: 3)),
+            SubtitleOption(id: 4, label: "French (burned in)", language: "fre", source: .burnIn(streamIndex: 4)),
+        ]
+        selectedSubtitleID = 3
+        if playing {
+            playback = Playback(
+                deviceName: "Living Room TV", title: queue[1].title, state: .playing,
+                position: 1184, duration: 3251, volume: 0.6
+            )
+        }
+    }
+}
+#endif

@@ -70,3 +70,37 @@ import Testing
         #expect(a.lastPathComponent.hasPrefix("castor-subs-"))
     }
 }
+
+@Suite struct VideoFilesTests {
+    @Test func foldersBecomeTheirVideosInEpisodeOrder() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("castor-videofiles-\(UUID().uuidString)", isDirectory: true)
+        let season = root.appendingPathComponent("Season 1", isDirectory: true)
+        try fm.createDirectory(at: season.appendingPathComponent("Extras"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        for name in ["Episode 10.mkv", "Episode 2.MKV", "Episode 1.mp4", "Episode 1.srt", ".hidden.mkv", "notes.txt", "Extras/Bloopers.mkv"] {
+            try Data().write(to: season.appendingPathComponent(name))
+        }
+        let single = root.appendingPathComponent("film.webm")
+        try Data().write(to: single)
+        let oddlyNamed = root.appendingPathComponent("recording.bin")
+        try Data().write(to: oddlyNamed)
+
+        let expanded = VideoFiles.expand([
+            single,
+            season,
+            season.appendingPathComponent("Episode 2.MKV"),   // already listed by the folder
+            oddlyNamed,                                        // chosen on purpose: kept
+            root.appendingPathComponent("missing.mkv"),
+            URL(string: "https://example.com/a.mkv")!,
+        ])
+        #expect(expanded.map(\.lastPathComponent) == [
+            "film.webm", "Episode 1.mp4", "Episode 2.MKV", "Episode 10.mkv", "recording.bin",
+        ])
+    }
+
+    @Test func recognisesVideoExtensions() {
+        #expect(VideoFiles.isVideo(URL(fileURLWithPath: "/a/b.MKV")))
+        #expect(!VideoFiles.isVideo(URL(fileURLWithPath: "/a/b.srt")))
+    }
+}
