@@ -11,11 +11,15 @@ public final class AirPlayController {
         public var isPlaying: Bool
         public var isExternal: Bool
         public var position: Double
+        /// The video played to its end.
+        public var didEnd: Bool
     }
 
     public let player = AVPlayer()
     private var externalPlaybackObservation: NSKeyValueObservation?
+    private var endObserver: (any NSObjectProtocol)?
     private var autoplayWhenExternal = false
+    private var didEnd = false
 
     public init() {
         player.allowsExternalPlayback = true
@@ -28,6 +32,17 @@ public final class AirPlayController {
 
     public func load(url: URL, startTime: Double = 0) {
         let item = AVPlayerItem(url: url)
+        didEnd = false
+        removeEndObserver()
+        endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.didEnd = true
+            }
+        }
         player.replaceCurrentItem(with: item)
         if startTime > 0 {
             player.seek(to: CMTime(seconds: startTime, preferredTimescale: 600))
@@ -57,15 +72,24 @@ public final class AirPlayController {
 
     public func stop() {
         autoplayWhenExternal = false
+        removeEndObserver()
         player.pause()
         player.replaceCurrentItem(with: nil)
+    }
+
+    private func removeEndObserver() {
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        endObserver = nil
     }
 
     public var snapshot: Snapshot {
         Snapshot(
             isPlaying: player.rate > 0,
             isExternal: player.isExternalPlaybackActive,
-            position: player.currentTime().seconds.isFinite ? player.currentTime().seconds : 0
+            position: player.currentTime().seconds.isFinite ? player.currentTime().seconds : 0,
+            didEnd: didEnd
         )
     }
 

@@ -16,9 +16,36 @@ public actor CastClient {
             case playing = "PLAYING"
             case paused = "PAUSED"
         }
+        /// Why the player stopped, when `state` is `.idle`.
+        public enum IdleReason: String, Sendable {
+            /// The video played to its end.
+            case finished = "FINISHED"
+            /// Stopped on purpose (TV remote, another sender, Castor itself).
+            case cancelled = "CANCELLED"
+            /// Replaced by other media.
+            case interrupted = "INTERRUPTED"
+            /// The receiver could not play the media.
+            case error = "ERROR"
+        }
         public var state: State
         public var position: Double
         public var duration: Double?
+        public var idleReason: IdleReason?
+
+        public init(state: State, position: Double, duration: Double? = nil, idleReason: IdleReason? = nil) {
+            self.state = state
+            self.position = position
+            self.duration = duration
+            self.idleReason = idleReason
+        }
+    }
+
+    /// What the receiver tells us without being asked.
+    public enum Event: Sendable, Equatable {
+        case playback(PlaybackSnapshot)
+        case volume(level: Double, muted: Bool)
+        /// The receiver app is gone: something else took over the TV.
+        case receiverStopped
     }
 
     public struct SubtitleTrack: Sendable {
@@ -176,6 +203,32 @@ public actor CastClient {
         )
     }
 
+    /// The receiver's current volume (0…1), or nil if it does not report one.
+    public func volume() async throws -> Double? {
+        guard let channel else { throw CastError.noActiveSession }
+        let status = try await channel.request(
+            namespace: CastNamespace.receiver,
+            destination: "receiver-0",
+            payload: SimplePayload(type: "GET_STATUS"),
+            as: ReceiverStatusPayload.self
+        )
+        return status.status?.volume?.level
+    }
+
+    /// Shows one of the subtitle tracks declared at load time, or none.
+    public func setActiveSubtitle(_ trackId: Int?) async throws {
+        guard let channel, let transportId, let mediaSessionId else { throw CastError.noActiveSession }
+        _ = try await channel.request(
+            namespace: CastNamespace.media,
+            destination: transportId,
+            payload: EditTracksPayload(
+                mediaSessionId: mediaSessionId,
+                activeTrackIds: trackId.map { [$0] } ?? []
+            ),
+            as: MediaStatusPayload.self
+        )
+    }
+
     private func sendMediaCommand(_ type: String) async throws {
         guard let channel, let transportId, let mediaSessionId else { throw CastError.noActiveSession }
         _ = try await channel.request(
@@ -196,23 +249,35 @@ public actor CastClient {
             payload: SimplePayload(type: "GET_STATUS"),
             as: MediaStatusPayload.self
         )
+        // Only our own media: if another sender loaded something else, its
+        // position and end must not be mistaken for ours.
+        if let mediaSessionId, let reported = payload.status?.first?.mediaSessionId,
+           reported != mediaSessionId {
+            return nil
+        }
         return Self.snapshot(from: payload)
     }
 
-    /// Unsolicited MEDIA_STATUS pushes (state changes, track changes…).
-    public func events() async -> AsyncStream<PlaybackSnapshot> {
+    /// Unsolicited pushes: playback state, volume, and the receiver app going
+    /// away. The stream ends when the connection to the device is lost.
+    public func events() async -> AsyncStream<Event> {
         guard let channel else {
             return AsyncStream { $0.finish() }
         }
+        let transportId = transportId
+        let mediaSessionId = mediaSessionId
         let envelopes = await channel.subscribe()
         return AsyncStream { continuation in
             let task = Task {
                 for await envelope in envelopes {
-                    guard envelope.namespace == CastNamespace.media,
-                          let payload = try? JSONDecoder().decode(MediaStatusPayload.self, from: envelope.payload),
-                          let snapshot = Self.snapshot(from: payload)
-                    else { continue }
-                    continuation.yield(snapshot)
+                    for event in Self.events(
+                        namespace: envelope.namespace,
+                        payload: envelope.payload,
+                        transportId: transportId,
+                        mediaSessionId: mediaSessionId
+                    ) {
+                        continuation.yield(event)
+                    }
                 }
                 continuation.finish()
             }
@@ -220,12 +285,48 @@ public actor CastClient {
         }
     }
 
-    private static func snapshot(from payload: MediaStatusPayload) -> PlaybackSnapshot? {
+    /// Decodes one incoming message into events. Media status for a session
+    /// other than ours (the one we replaced, another sender's) is ignored, so
+    /// its "interrupted" never ends our playback.
+    static func events(
+        namespace: String,
+        payload: Data,
+        transportId: String?,
+        mediaSessionId: Int?
+    ) -> [Event] {
+        switch namespace {
+        case CastNamespace.media:
+            guard let status = try? JSONDecoder().decode(MediaStatusPayload.self, from: payload),
+                  let first = status.status?.first,
+                  mediaSessionId == nil || first.mediaSessionId == nil || first.mediaSessionId == mediaSessionId,
+                  let snapshot = snapshot(from: status)
+            else { return [] }
+            return [.playback(snapshot)]
+        case CastNamespace.receiver:
+            guard let status = try? JSONDecoder().decode(ReceiverStatusPayload.self, from: payload).status else {
+                return []
+            }
+            var events: [Event] = []
+            if let level = status.volume?.level {
+                events.append(.volume(level: level, muted: status.volume?.muted ?? false))
+            }
+            if let transportId,
+               !(status.applications ?? []).contains(where: { $0.transportId == transportId }) {
+                events.append(.receiverStopped)
+            }
+            return events
+        default:
+            return []
+        }
+    }
+
+    static func snapshot(from payload: MediaStatusPayload) -> PlaybackSnapshot? {
         guard let status = payload.status?.first else { return nil }
         return PlaybackSnapshot(
             state: status.playerState.flatMap(PlaybackSnapshot.State.init(rawValue:)) ?? .idle,
             position: status.currentTime ?? 0,
-            duration: status.media?.duration
+            duration: status.media?.duration,
+            idleReason: status.idleReason.flatMap(PlaybackSnapshot.IdleReason.init(rawValue:))
         )
     }
 }

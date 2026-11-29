@@ -96,4 +96,49 @@ private let googleTV = DeviceCapabilities.chromecast(model: "Chromecast with Goo
             try Planner.plan(media: broken, device: .appleTV)
         }
     }
+
+    // MARK: - Audio track choice
+
+    private var twoLanguageMP4: MediaInfo {
+        var film = h264MP4
+        film.audio = [
+            AudioStream(index: 1, codec: "aac", channels: 6, language: "eng", isDefault: true),
+            AudioStream(index: 2, codec: "aac", channels: 2, language: "fre"),
+        ]
+        return film
+    }
+
+    @Test func defaultAudioStillDirectPlays() throws {
+        let plan = try Planner.plan(media: twoLanguageMP4, device: .appleTV)
+        #expect(plan.isDirectPlay)
+        #expect(plan.audioStreamIndex == 1)
+
+        let explicit = try Planner.plan(
+            media: twoLanguageMP4, device: .appleTV,
+            options: .init(preferredAudioStreamIndex: 1)
+        )
+        #expect(explicit.isDirectPlay)
+    }
+
+    @Test func anotherAudioTrackIsRepackagedNotDirectPlayed() throws {
+        // Receivers play the file's own default track, so serving the
+        // original bytes would play the wrong language.
+        let plan = try Planner.plan(
+            media: twoLanguageMP4, device: .appleTV,
+            options: .init(preferredAudioStreamIndex: 2)
+        )
+        #expect(plan.audioStreamIndex == 2)
+        #expect(plan.delivery == .hls)
+        #expect(plan.video == .copy)
+        #expect(plan.audio == .copy)
+    }
+
+    @Test func unknownPreferredAudioFallsBackToDefault() throws {
+        let plan = try Planner.plan(
+            media: twoLanguageMP4, device: .appleTV,
+            options: .init(preferredAudioStreamIndex: 99)
+        )
+        #expect(plan.audioStreamIndex == 1)
+        #expect(plan.isDirectPlay)
+    }
 }

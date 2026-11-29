@@ -1,0 +1,136 @@
+import Foundation
+
+/// One subtitle a viewer can turn on: a text track inside the video file, or
+/// a subtitle file sitting next to it.
+public struct SubtitleOption: Sendable, Equatable, Identifiable {
+    public enum Source: Sendable, Equatable {
+        case embedded(streamIndex: Int)
+        case sidecar(URL)
+    }
+
+    /// Stable within one video; also the track id receivers are given.
+    public var id: Int
+    public var label: String
+    public var language: String?
+    public var isForced: Bool
+    public var source: Source
+
+    public init(id: Int, label: String, language: String? = nil, isForced: Bool = false, source: Source) {
+        self.id = id
+        self.label = label
+        self.language = language
+        self.isForced = isForced
+        self.source = source
+    }
+}
+
+/// Lists the subtitles available for a video.
+public enum SubtitleCatalog {
+    /// File types ffmpeg can turn into WebVTT.
+    static let sidecarExtensions: Set<String> = ["srt", "vtt", "ass", "ssa"]
+    /// Sidecar ids start here so they never collide with stream indexes.
+    static let firstSidecarID = 1000
+
+    /// Embedded text tracks first, then sidecar files, each in file order.
+    /// - Parameter siblingFileNames: names of the files in the video's folder.
+    public static func options(
+        for media: MediaInfo,
+        siblingFileNames: [String],
+        locale: Locale = .current
+    ) -> [SubtitleOption] {
+        var options = media.subtitles.filter(\.isTextBased).map { track in
+            SubtitleOption(
+                id: track.index,
+                label: label(
+                    title: track.title,
+                    language: track.language,
+                    isForced: track.isForced,
+                    fallback: "Track \(track.index)",
+                    locale: locale
+                ),
+                language: track.language,
+                isForced: track.isForced,
+                source: .embedded(streamIndex: track.index)
+            )
+        }
+
+        let folder = media.url.deletingLastPathComponent()
+        let sidecars = sidecars(forVideoNamed: media.url.lastPathComponent, among: siblingFileNames)
+        for (offset, sidecar) in sidecars.enumerated() {
+            options.append(SubtitleOption(
+                id: firstSidecarID + offset,
+                label: label(
+                    title: nil,
+                    language: sidecar.language,
+                    isForced: sidecar.isForced,
+                    fallback: "Subtitle file",
+                    locale: locale
+                ) + " (file)",
+                language: sidecar.language,
+                isForced: sidecar.isForced,
+                source: .sidecar(folder.appendingPathComponent(sidecar.fileName))
+            ))
+        }
+        return options
+    }
+
+    /// Names of the files in `folder`, or none if it cannot be read.
+    public static func siblingFileNames(of video: URL) -> [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: video.deletingLastPathComponent().path)) ?? []
+    }
+
+    /// The option to turn on without being asked: a forced track (signs,
+    /// foreign dialogue) in the audio's language, else any forced track.
+    public static func defaultOption(in options: [SubtitleOption], audioLanguage: String?) -> SubtitleOption? {
+        let forced = options.filter(\.isForced)
+        if let audioLanguage, let match = forced.first(where: { $0.language == audioLanguage }) {
+            return match
+        }
+        return forced.first
+    }
+
+    // MARK: - Sidecar files
+
+    struct Sidecar: Equatable {
+        var fileName: String
+        var language: String?
+        var isForced: Bool
+    }
+
+    /// Subtitle files that belong to a video: same name, a subtitle extension,
+    /// and optionally tags in between ("Film.mkv" → "Film.srt",
+    /// "Film.en.srt", "Film.fr.forced.srt"). Sorted by file name.
+    static func sidecars(forVideoNamed videoName: String, among fileNames: [String]) -> [Sidecar] {
+        let stem = (videoName as NSString).deletingPathExtension.lowercased()
+        guard !stem.isEmpty else { return [] }
+
+        return fileNames.sorted().compactMap { fileName in
+            let lowered = fileName.lowercased()
+            let fileExtension = (lowered as NSString).pathExtension
+            guard sidecarExtensions.contains(fileExtension), lowered != videoName.lowercased() else { return nil }
+            let base = (lowered as NSString).deletingPathExtension
+            guard base == stem || base.hasPrefix(stem + ".") else { return nil }
+
+            let tags = base.dropFirst(stem.count).split(separator: ".").map(String.init)
+            let isForced = tags.contains("forced")
+            let language = tags.first { $0 != "forced" && $0 != "sdh" && $0 != "cc" && $0 != "default" }
+            return Sidecar(fileName: fileName, language: language, isForced: isForced)
+        }
+    }
+
+    private static func label(
+        title: String?,
+        language: String?,
+        isForced: Bool,
+        fallback: String,
+        locale: Locale
+    ) -> String {
+        if let title, !title.isEmpty {
+            return title
+        }
+        let name = LanguageNames.name(forCode: language, locale: locale)
+            ?? language.map { $0.uppercased() }
+            ?? fallback
+        return isForced ? "\(name) (forced)" : name
+    }
+}

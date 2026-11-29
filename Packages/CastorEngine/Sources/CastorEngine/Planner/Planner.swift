@@ -36,9 +36,12 @@ public enum Planner {
         let audioAction: PlayPlan.AudioAction = audioCompatible ? .copy : .encodeAAC
 
         // Direct play needs a fully compatible file in an MP4-family container
-        // and a device that accepts progressive files.
+        // and a device that accepts progressive files. Receivers play the
+        // file's own default audio track, so any other choice has to be
+        // repackaged with just that track.
+        let usesDefaultAudio = audio?.index == selectAudio(from: media, preferred: nil)?.index
         let delivery: PlayPlan.Delivery =
-            (videoAction == .copy && audioAction == .copy
+            (videoAction == .copy && audioAction == .copy && usesDefaultAudio
                 && media.isMP4Family && device.supportsDirectFile)
             ? .directFile : .hls
 
@@ -51,7 +54,8 @@ public enum Planner {
         )
     }
 
-    private static func selectAudio(from media: MediaInfo, preferred: Int?) -> AudioStream? {
+    /// The requested track if it exists, else the file's default, else its first.
+    public static func selectAudio(from media: MediaInfo, preferred: Int?) -> AudioStream? {
         if let preferred, let match = media.audio.first(where: { $0.index == preferred }) {
             return match
         }

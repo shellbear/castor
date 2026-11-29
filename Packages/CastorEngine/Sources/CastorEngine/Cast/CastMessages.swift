@@ -47,6 +47,14 @@ struct MediaCommandPayload: RequestPayload {
     var resumeState: String?
 }
 
+/// Switches the active side-loaded tracks; an empty list turns subtitles off.
+struct EditTracksPayload: RequestPayload {
+    var type = "EDIT_TRACKS_INFO"
+    var requestId: Int?
+    var mediaSessionId: Int
+    var activeTrackIds: [Int]
+}
+
 struct LoadPayload: RequestPayload {
     struct MediaInformation: Encodable {
         struct Metadata: Encodable {
@@ -111,6 +119,8 @@ struct MediaStatusPayload: Decodable {
         }
         var mediaSessionId: Int?
         var playerState: String?
+        /// Why the player went idle: FINISHED, CANCELLED, INTERRUPTED or ERROR.
+        var idleReason: String?
         var currentTime: Double?
         var media: Media?
     }
