@@ -104,3 +104,28 @@ import Testing
         #expect(!VideoFiles.isVideo(URL(fileURLWithPath: "/a/b.srt")))
     }
 }
+
+@Suite struct FFToolsLocateTests {
+    @Test func anOverrideFolderWinsWhenItHoldsBothTools() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("castor-fftools-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+
+        func makeExecutable(_ name: String) throws {
+            let url = folder.appendingPathComponent(name)
+            try "#!/bin/sh\n".write(to: url, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        let environment = ["CASTOR_FFMPEG_DIR": folder.path]
+
+        // Half a pair is not a usable ffmpeg: the search moves on.
+        try makeExecutable("ffmpeg")
+        #expect(FFTools.locate(bundle: nil, environment: environment)?.ffmpeg.path != folder.appendingPathComponent("ffmpeg").path)
+
+        try makeExecutable("ffprobe")
+        let tools = try #require(FFTools.locate(bundle: nil, environment: environment))
+        #expect(tools.ffmpeg.path == folder.appendingPathComponent("ffmpeg").path)
+        #expect(tools.ffprobe.path == folder.appendingPathComponent("ffprobe").path)
+    }
+}

@@ -5,7 +5,7 @@ BINDIR  = $(PREFIX)/bin
 BUILD_DIR := build
 APP := $(BUILD_DIR)/Build/Products/Debug/Castor.app
 
-.PHONY: project build test run app universal install uninstall release clean
+.PHONY: project build test run app universal ffmpeg dist install uninstall release clean
 
 project: project.yml
 	xcodegen generate
@@ -27,6 +27,16 @@ app:
 
 universal:
 	./scripts/package-app.sh --universal
+
+# Castor's own LGPL ffmpeg, as release builds carry it (build/ffmpeg/bin).
+ffmpeg:
+	./scripts/build-ffmpeg.sh
+
+# Exactly what a release publishes: universal app with ffmpeg inside, plus
+# the per-architecture archives. Needs nasm for the Intel half.
+dist:
+	./scripts/package-app.sh --universal --with-ffmpeg
+	./scripts/archive-release.sh v$$(sed -n 's/^ *MARKETING_VERSION: *//p' project.yml | tr -d '" ')
 
 install: app
 	install -d "$(BINDIR)"

@@ -5,13 +5,14 @@ import Testing
 /// Real transcodes through VideoToolbox. Skipped where there is no ffmpeg or
 /// no working VideoToolbox encoder (some virtual machines).
 @Suite(.serialized) struct TranscodeIntegrationTests {
-    static let tools = FFTools.locate()
+    static let tools = TestTools.subject
+    static let generator = TestTools.generator
 
     static func videoToolboxWorks() async -> Bool {
-        guard let tools else { return false }
+        guard tools != nil, let generator else { return false }
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("castor-vtprobe-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: output) }
-        return (try? await Subprocess.run(tools.ffmpeg, arguments: [
+        return (try? await Subprocess.run(generator.ffmpeg, arguments: [
             "-y", "-hide_banner", "-loglevel", "error",
             "-f", "lavfi", "-i", "testsrc=duration=0.5:size=320x180:rate=24",
             "-c:v", "h264_videotoolbox", "-allow_sw", "1", output.path,
@@ -39,8 +40,8 @@ import Testing
     }
 
     /// Average brightness (0–255) of a rectangle of the frame at `time`.
-    private static func meanLuma(of file: URL, at time: Double, crop: String, tools: FFTools) async throws -> Double {
-        let raw = try await Subprocess.run(tools.ffmpeg, arguments: [
+    private static func meanLuma(of file: URL, at time: Double, crop: String) async throws -> Double {
+        let raw = try await Subprocess.run(try #require(generator).ffmpeg, arguments: [
             "-hide_banner", "-loglevel", "error", "-i", file.path,
             "-vf", "select='gte(t,\(time))',crop=\(crop),format=gray",
             "-frames:v", "1", "-f", "rawvideo", "-",
@@ -52,12 +53,13 @@ import Testing
     @Test(.enabled { await videoToolboxWorks() }, .timeLimit(.minutes(2)))
     func tenBitHEVCStaysTenBitForDevicesThatTakeIt() async throws {
         let tools = try #require(Self.tools)
+        let generator = try #require(Self.generator)
         let folder = try Self.makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
 
         // 10-bit H.264: no receiver plays it, so it must be re-encoded.
         let clip = folder.appendingPathComponent("hi10.mkv")
-        try await Subprocess.run(tools.ffmpeg, arguments: [
+        try await Subprocess.run(generator.ffmpeg, arguments: [
             "-y", "-hide_banner", "-loglevel", "error",
             "-f", "lavfi", "-i", "testsrc2=duration=8:size=1280x720:rate=24",
             "-f", "lavfi", "-i", "sine=frequency=440:duration=8",
@@ -84,13 +86,14 @@ import Testing
     @Test(.enabled { await videoToolboxWorks() }, .timeLimit(.minutes(2)))
     func fallsBackToSoftwareWhenTheGPUPipelineCannotRun() async throws {
         let tools = try #require(Self.tools)
+        let generator = try #require(Self.generator)
         let folder = try Self.makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
 
         // 10-bit H.264 has no hardware decoder, so the GPU scaler gets no GPU
         // frames and ffmpeg gives up; the session must retry in software.
         let clip = folder.appendingPathComponent("hi10-1440.mkv")
-        try await Subprocess.run(tools.ffmpeg, arguments: [
+        try await Subprocess.run(generator.ffmpeg, arguments: [
             "-y", "-hide_banner", "-loglevel", "error",
             "-f", "lavfi", "-i", "testsrc2=duration=8:size=2560x1440:rate=24",
             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
@@ -115,11 +118,12 @@ import Testing
     @Test(.enabled { await videoToolboxWorks() }, .timeLimit(.minutes(2)))
     func burnsBluRaySubtitlesIntoThePicture() async throws {
         let tools = try #require(Self.tools)
+        let generator = try #require(Self.generator)
         let folder = try Self.makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
 
         let video = folder.appendingPathComponent("video.mp4")
-        try await Subprocess.run(tools.ffmpeg, arguments: [
+        try await Subprocess.run(generator.ffmpeg, arguments: [
             "-y", "-hide_banner", "-loglevel", "error",
             // A dark picture, so the white subtitle box is unmistakable.
             "-f", "lavfi", "-i", "color=c=0x202020:duration=8:size=640x360:rate=24",
@@ -129,7 +133,7 @@ import Testing
         let sup = folder.appendingPathComponent("box.sup")
         try box.supData(from: 0, to: 7).write(to: sup)
         let clip = folder.appendingPathComponent("film.mkv")
-        try await Subprocess.run(tools.ffmpeg, arguments: [
+        try await Subprocess.run(generator.ffmpeg, arguments: [
             "-y", "-hide_banner", "-loglevel", "error",
             "-i", video.path, "-i", sup.path, "-map", "0", "-map", "1", "-c", "copy", clip.path,
         ])
@@ -151,7 +155,7 @@ import Testing
             #expect(plan.video == .encodeH264)
             let session = try HLSSession(media: media, plan: plan, tools: tools)
             let output = try await Self.firstSegment(of: session, into: folder)
-            let value = try await Self.meanLuma(of: output, at: 2, crop: crop, tools: tools)
+            let value = try await Self.meanLuma(of: output, at: 2, crop: crop)
             await session.stop()
             return value
         }

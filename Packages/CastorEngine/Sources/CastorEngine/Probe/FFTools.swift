@@ -10,26 +10,33 @@ public struct FFTools: Sendable {
         self.ffprobe = ffprobe
     }
 
-    /// Bundled binaries take priority (future work), then Homebrew (Apple
-    /// Silicon), then /usr/local (Intel Homebrew, manual installs).
-    public static func locate(bundle: Bundle = .main) -> FFTools? {
-        var candidates: [(ffmpeg: String, ffprobe: String)] = []
-        if let resources = bundle.resourceURL {
-            candidates.append((
-                resources.appendingPathComponent("ffmpeg").path,
-                resources.appendingPathComponent("ffprobe").path
-            ))
+    /// Where Castor looks, in order:
+    /// 1. `CASTOR_FFMPEG_DIR`, for someone who wants a particular build;
+    /// 2. next to the app's own executable, where release builds carry
+    ///    their own ffmpeg;
+    /// 3. Homebrew on Apple Silicon, then `/usr/local` (Intel Homebrew,
+    ///    manual installs).
+    public static func locate(
+        bundle: Bundle? = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> FFTools? {
+        var folders: [URL] = []
+        if let override = environment["CASTOR_FFMPEG_DIR"], !override.isEmpty {
+            folders.append(URL(fileURLWithPath: override, isDirectory: true))
         }
-        candidates.append(("/opt/homebrew/bin/ffmpeg", "/opt/homebrew/bin/ffprobe"))
-        candidates.append(("/usr/local/bin/ffmpeg", "/usr/local/bin/ffprobe"))
+        if let executable = bundle?.executableURL {
+            folders.append(executable.deletingLastPathComponent())
+        }
+        folders.append(URL(fileURLWithPath: "/opt/homebrew/bin", isDirectory: true))
+        folders.append(URL(fileURLWithPath: "/usr/local/bin", isDirectory: true))
 
         let fm = FileManager.default
-        for candidate in candidates
-        where fm.isExecutableFile(atPath: candidate.ffmpeg) && fm.isExecutableFile(atPath: candidate.ffprobe) {
-            return FFTools(
-                ffmpeg: URL(fileURLWithPath: candidate.ffmpeg),
-                ffprobe: URL(fileURLWithPath: candidate.ffprobe)
-            )
+        for folder in folders {
+            let ffmpeg = folder.appendingPathComponent("ffmpeg")
+            let ffprobe = folder.appendingPathComponent("ffprobe")
+            if fm.isExecutableFile(atPath: ffmpeg.path), fm.isExecutableFile(atPath: ffprobe.path) {
+                return FFTools(ffmpeg: ffmpeg, ffprobe: ffprobe)
+            }
         }
         return nil
     }

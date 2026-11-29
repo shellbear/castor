@@ -195,14 +195,14 @@ import Testing
 // MARK: - Integration (requires ffmpeg)
 
 @Suite struct HLSSessionIntegrationTests {
-    static let tools = FFTools.locate()
+    static let tools = TestTools.subject
 
     /// Synthetic 8-second h264+aac clip (libx264: works everywhere, no
     /// hardware encoder needed to *generate* the fixture).
-    private static func makeClip(tools: FFTools) async throws -> URL {
+    private static func makeClip() async throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("castor-clip-\(UUID().uuidString).mp4")
-        try await Subprocess.run(tools.ffmpeg, arguments: [
+        try await Subprocess.run(try #require(TestTools.generator).ffmpeg, arguments: [
             "-y", "-hide_banner", "-loglevel", "error",
             "-f", "lavfi", "-i", "testsrc=duration=8:size=640x360:rate=24",
             "-f", "lavfi", "-i", "sine=frequency=440:duration=8",
@@ -213,10 +213,10 @@ import Testing
         return url
     }
 
-    @Test(.enabled(if: tools != nil))
+    @Test(.enabled(if: TestTools.available))
     func remuxSessionProducesCompletePlaylist() async throws {
         let tools = try #require(Self.tools)
-        let clip = try await Self.makeClip(tools: tools)
+        let clip = try await Self.makeClip()
         defer { try? FileManager.default.removeItem(at: clip) }
 
         let media = try await MediaProber(tools: tools).probe(clip)

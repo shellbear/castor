@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: macos-15
@@ -21,11 +24,38 @@ jobs:
             CODE_SIGNING_ALLOWED=NO build
       - name: Engine tests
         run: swift test --package-path Packages/CastorEngine
-      # Smoke: the release packaging the Release workflow relies on still
-      # produces a universal, signed bundle whose launcher reports the version.
-      - name: Package the release app
+
+  # What a release ships: the universal app carrying Castor's own ffmpeg,
+  # cut into per-architecture archives. Kept apart because building ffmpeg
+  # is slow; its result is cached until the build script changes.
+  package:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build tools
+        run: brew install xcodegen ffmpeg nasm
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/ffmpeg/arm64
+            build/ffmpeg/x86_64
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - name: Build the ffmpeg that ships in the app
+        run: ./scripts/build-ffmpeg.sh --universal
+      # The same engine tests, run against the ffmpeg users will get.
+      - name: Engine tests against that ffmpeg
+        run: CASTOR_FFMPEG_DIR="$PWD/build/ffmpeg/bin" swift test --package-path Packages/CastorEngine
+      - name: Package and archive
         run: |
-          ./scripts/package-app.sh --universal
-          lipo -archs build/release/Castor.app/Contents/MacOS/Castor
-          codesign --verify --strict build/release/Castor.app
-          build/release/castor --version
+          ./scripts/package-app.sh --universal --with-ffmpeg
+          ./scripts/archive-release.sh v0.0.0
+      - name: Check an archive as a user would get it
+        run: |
+          mkdir unpacked && tar -xzf build/release/castor-v0.0.0-arm64.tar.gz -C unpacked
+          codesign --verify --strict unpacked/Castor.app
+          for program in Castor ffmpeg ffprobe; do
+            test "$(lipo -archs "unpacked/Castor.app/Contents/MacOS/$program")" = arm64
+          done
+          unpacked/castor --version
+          unpacked/Castor.app/Contents/MacOS/ffmpeg -hide_banner -version | head -1
+          test -s unpacked/Castor.app/Contents/Resources/ffmpeg-NOTICE.txt

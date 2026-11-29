@@ -111,7 +111,7 @@ private func film(subtitles: [SubtitleStream]) -> MediaInfo {
 }
 
 @Suite struct SubtitleExtractionTests {
-    static let tools = FFTools.locate()
+    static let tools = TestTools.subject
 
     @Test func extractionReadsTheFileOnceForAllTracks() {
         let args = SubtitleExtractor.extractionArguments(
@@ -125,7 +125,7 @@ private func film(subtitles: [SubtitleStream]) -> MediaInfo {
         ])
     }
 
-    @Test(.enabled(if: tools != nil))
+    @Test(.enabled(if: TestTools.available))
     func preparesEmbeddedTracksAndSidecarFiles() async throws {
         let tools = try #require(Self.tools)
         let folder = FileManager.default.temporaryDirectory
@@ -142,7 +142,7 @@ private func film(subtitles: [SubtitleStream]) -> MediaInfo {
         try "not a subtitle".write(to: folder.appendingPathComponent("clip.de.srt"), atomically: true, encoding: .utf8)
 
         let clip = folder.appendingPathComponent("clip.mkv")
-        try await Subprocess.run(tools.ffmpeg, arguments: [
+        try await Subprocess.run(try #require(TestTools.generator).ffmpeg, arguments: [
             "-y", "-hide_banner", "-loglevel", "error",
             "-f", "lavfi", "-i", "testsrc=duration=3:size=320x180:rate=24",
             "-i", first.path, "-i", second.path,

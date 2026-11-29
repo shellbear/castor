@@ -9,6 +9,14 @@ permissions:
 jobs:
   release:
     runs-on: macos-15
+    env:
+      # Optional. With these repository secrets the release is signed with a
+      # Developer ID and notarized; without them it is ad-hoc signed.
+      DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+      DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+      NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+      NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
     steps:
       - uses: actions/checkout@v7
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -23,34 +31,45 @@ jobs:
         run: |
           version="$(sed -n 's/^ *MARKETING_VERSION: *//p' project.yml | tr -d '" ')"
           test "v$version" = "$GITHUB_REF_NAME"
+      # Homebrew's ffmpeg only makes the test clips; nasm assembles the Intel
+      # half of the ffmpeg that ships.
       - name: Install build tools
-        run: brew install xcodegen ffmpeg
+        run: brew install xcodegen ffmpeg nasm
       - name: Engine tests
         run: swift test --package-path Packages/CastorEngine
-      - name: Build universal app
-        run: ./scripts/package-app.sh --universal
-      - name: Archive (universal + thin per-arch)
+      # Built from source here, never restored from a cache: this job can
+      # publish, so nothing it ships comes from outside this run.
+      - name: Build the ffmpeg that ships in the app
+        run: ./scripts/build-ffmpeg.sh --universal
+      - name: Engine tests against that ffmpeg
+        run: CASTOR_FFMPEG_DIR="$PWD/build/ffmpeg/bin" swift test --package-path Packages/CastorEngine
+      # The certificate goes into a keychain that exists only for this job;
+      # the runner discards its temporary folder afterwards.
+      - name: Import the Developer ID certificate
+        if: env.DEVELOPER_ID_P12 != ''
         run: |
-          cd build/release
-          # Universal: the fallback + manual-download artifact.
-          tar -czf "castor-${GITHUB_REF_NAME}-universal.tar.gz" castor Castor.app
-          # Thin slices: half the size; brew serves these via on_arm/on_intel.
-          for arch in arm64 x86_64; do
-            mkdir -p "thin-$arch"
-            cp castor "thin-$arch/castor"
-            cp -R Castor.app "thin-$arch/Castor.app"
-            lipo Castor.app/Contents/MacOS/Castor -thin "$arch" -output "thin-$arch/Castor.app/Contents/MacOS/Castor"
-            codesign --force --sign - "thin-$arch/Castor.app"
-            tar -czf "castor-${GITHUB_REF_NAME}-${arch}.tar.gz" -C "thin-$arch" castor Castor.app
-          done
-          shasum -a 256 castor-*.tar.gz | tee checksums.txt
-          # Version-less aliases so the README can link
-          # releases/latest/download/castor-<arch>.tar.gz without hardcoding a
-          # version. Copied after checksums.txt so it stays version-scoped (the
-          # Homebrew tap reads the versioned names); the upload glob picks these up.
-          for arch in universal arm64 x86_64; do
-            cp "castor-${GITHUB_REF_NAME}-${arch}.tar.gz" "castor-${arch}.tar.gz"
-          done
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -1)"
+          test -n "$identity"
+          echo "CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          if [ -n "$NOTARY_KEY" ]; then
+            echo "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary-key.p8"
+            echo "NOTARY_KEY_PATH=$RUNNER_TEMP/notary-key.p8" >> "$GITHUB_ENV"
+          fi
+      - name: Build universal app
+        run: ./scripts/package-app.sh --universal --with-ffmpeg
+      - name: Archive (universal + thin per-arch)
+        run: ./scripts/archive-release.sh "$GITHUB_REF_NAME"
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

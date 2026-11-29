@@ -70,7 +70,6 @@ class Castor < Formula
   version "0.0.0"
   license "MIT"
 
-  depends_on "ffmpeg"
   depends_on macos: :sonoma
 
   on_arm do
@@ -87,6 +86,7 @@ class Castor < Formula
     bin.install "castor"
     # Castor is a menu bar app. The `castor` launcher opens the bundle and
     # forwards commands to it; it looks for Castor.app in the keg root.
+    # The bundle carries its own LGPL ffmpeg, so nothing else is needed.
     prefix.install "Castor.app"
   end
 

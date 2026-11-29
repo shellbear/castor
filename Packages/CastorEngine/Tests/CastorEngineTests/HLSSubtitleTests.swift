@@ -85,9 +85,9 @@ import Testing
 /// End to end: a real stream served by the real server, read by AVFoundation,
 /// the player AirPlay hands the URL to.
 @Suite struct HLSSubtitleStreamTests {
-    static let tools = FFTools.locate()
+    static let tools = TestTools.subject
 
-    @Test(.enabled(if: tools != nil), .timeLimit(.minutes(1)))
+    @Test(.enabled(if: TestTools.available), .timeLimit(.minutes(1)))
     func avFoundationSeesTheSubtitleRenditions() async throws {
         let tools = try #require(Self.tools)
         let folder = FileManager.default.temporaryDirectory
@@ -96,7 +96,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
 
         let clip = folder.appendingPathComponent("clip.mp4")
-        try await Subprocess.run(tools.ffmpeg, arguments: [
+        try await Subprocess.run(try #require(TestTools.generator).ffmpeg, arguments: [
             "-y", "-hide_banner", "-loglevel", "error",
             "-f", "lavfi", "-i", "testsrc=duration=8:size=640x360:rate=24",
             "-f", "lavfi", "-i", "sine=frequency=440:duration=8",
