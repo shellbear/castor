@@ -19,6 +19,7 @@ test: project
 	swift test --package-path Packages/CastorEngine
 	xcodebuild -project Castor.xcodeproj -scheme Castor -configuration Debug \
 		-derivedDataPath $(BUILD_DIR) -quiet test
+	@echo "app tests passed"
 
 run: build
 	open $(APP)
