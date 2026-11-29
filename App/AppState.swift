@@ -21,13 +21,7 @@ final class AppState {
     }
 
     /// A video waiting in the playlist.
-    struct QueueItem: Identifiable, Equatable {
-        let id = UUID()
-        let url: URL
-        /// Seconds, once the file has been read.
-        var duration: Double?
-        var title: String { url.deletingPathExtension().lastPathComponent }
-    }
+    typealias QueueItem = Playlist.Item
 
     private enum Backend {
         case chromecast(CastClient, CastDevice)
@@ -49,7 +43,9 @@ final class AppState {
     let airplay = AirPlayController()
 
     private(set) var devices: [CastDevice] = []
-    private(set) var selectedFile: URL?
+    private(set) var selectedFile: URL? {
+        didSet { saveSession() }
+    }
     private(set) var selectedMediaInfo: CastorEngine.MediaInfo?
     private(set) var subtitleOptions: [SubtitleOption] = []
     private(set) var isConnecting = false
@@ -57,7 +53,10 @@ final class AppState {
     private(set) var connectingStatus = "Connecting…"
     private(set) var continueWatching: [HistoryEntry] = []
     /// The playlist. The selected video is one of its entries.
-    private(set) var queue: [QueueItem] = []
+    private var playlist = Playlist() {
+        didSet { saveSession() }
+    }
+    var queue: [QueueItem] { playlist.items }
     var playback: Playback? {
         didSet { publishNowPlaying() }
     }
@@ -67,14 +66,18 @@ final class AppState {
     /// The subtitle to show, by `SubtitleOption.id`; nil for none.
     var selectedSubtitleID: Int? {
         didSet {
-            if selectedSubtitleID != oldValue { subtitleSelectionChanged() }
+            guard selectedSubtitleID != oldValue else { return }
+            subtitleSelectionChanged()
+            rememberTrackChoice()
         }
     }
 
     /// The audio track to play, by stream index.
     var selectedAudioIndex: Int? {
         didSet {
-            if selectedAudioIndex != oldValue { audioSelectionChanged() }
+            guard selectedAudioIndex != oldValue else { return }
+            audioSelectionChanged()
+            rememberTrackChoice()
         }
     }
 
@@ -85,6 +88,13 @@ final class AppState {
     /// When a video ends, start the next one in the playlist.
     var playsNextAutomatically: Bool = UserDefaults.standard.object(forKey: "playsNextAutomatically") as? Bool ?? true {
         didSet { UserDefaults.standard.set(playsNextAutomatically, forKey: "playsNextAutomatically") }
+    }
+
+    /// At launch, put back on the device what was playing when Castor last
+    /// stopped running. Off unless asked for: a Mac that restarts should not
+    /// turn the television on by itself.
+    var resumesOnLaunch: Bool = UserDefaults.standard.bool(forKey: "resumesOnLaunch") {
+        didSet { UserDefaults.standard.set(resumesOnLaunch, forKey: "resumesOnLaunch") }
     }
 
     var opensAtLogin: Bool = LoginItem.isWanted {
@@ -98,6 +108,17 @@ final class AppState {
 
     private let server = StreamServer()
     private let history = HistoryStore()
+    private let sessionStore = SessionStore()
+    /// False until the saved session is back, so launching never overwrites
+    /// it with an empty one.
+    private var sessionRestored = false
+    private var sessionSaveTask: Task<Void, Never>?
+    /// False while Castor itself sets the tracks (defaults, a new selection),
+    /// so only choices made by hand are remembered.
+    private var tracksAreUserChoice = true
+    /// Set when the selection came back from the last session: its subtitles
+    /// are converted when the menu opens rather than at every launch.
+    private var defersSubtitlePreparation = false
     private var serverStarted = false
     private var discoveryTask: Task<Void, Never>?
     private var statusTask: Task<Void, Never>?
@@ -132,7 +153,10 @@ final class AppState {
                 self?.resolvePendingCast()
             }
         }
-        Task { await refreshHistory() }
+        Task {
+            await refreshHistory()
+            await restoreSession()
+        }
         LoginItem.restoreIfNeeded()
         nowPlaying.install(.init(
             setPlaying: { [weak self] in self?.setPlaying($0) },
@@ -169,13 +193,21 @@ final class AppState {
     func add(_ urls: [URL]) {
         let videos = VideoFiles.expand(urls)
         guard !videos.isEmpty else { return }
-        for url in videos where !queue.contains(where: { $0.url == url }) {
-            queue.append(QueueItem(url: url))
-        }
+        playlist.add(videos)
         if selectedFile == nil, let first = videos.first {
             selectFile(first)
         }
         loadMissingDurations()
+    }
+
+    /// Several videos opened at once (Finder, `open -a Castor`): queued, and
+    /// unless something is playing the first of them becomes the selection,
+    /// whatever was selected before.
+    func open(_ urls: [URL]) {
+        add(urls)
+        if playback == nil, !isConnecting, let first = VideoFiles.expand(urls).first {
+            selectFile(first)
+        }
     }
 
     /// Selects a playlist entry; while something plays, plays it there.
@@ -183,7 +215,7 @@ final class AppState {
         guard item.url != activeFile || playback == nil else { return }
         guard FileManager.default.fileExists(atPath: item.url.path) else {
             errorMessage = "File no longer exists: \(item.title)"
-            queue.removeAll { $0.id == item.id }
+            playlist.remove(id: item.id)
             return
         }
         let playingOn = playback == nil ? nil : backend
@@ -194,29 +226,22 @@ final class AppState {
     }
 
     func remove(_ item: QueueItem) {
-        queue.removeAll { $0.id == item.id }
+        playlist.remove(id: item.id)
         publishNowPlaying()
     }
 
     func clearQueue() {
         // What is selected or playing stays; the rest goes.
-        queue.removeAll { $0.url != selectedFile && $0.url != activeFile }
+        playlist.clear(keeping: [selectedFile, activeFile])
         publishNowPlaying()
     }
 
-    private var queuePosition: Int? {
-        let current = activeFile ?? selectedFile
-        return queue.firstIndex { $0.url == current }
-    }
-
     var nextInQueue: QueueItem? {
-        guard let index = queuePosition, index + 1 < queue.count else { return nil }
-        return queue[index + 1]
+        playlist.item(after: activeFile ?? selectedFile)
     }
 
     var previousInQueue: QueueItem? {
-        guard let index = queuePosition, index > 0 else { return nil }
-        return queue[index - 1]
+        playlist.item(before: activeFile ?? selectedFile)
     }
 
     func playNext() {
@@ -241,11 +266,10 @@ final class AppState {
     private func loadMissingDurations() {
         guard durationTask == nil, let tools = FFTools.locate() else { return }
         durationTask = Task { [weak self] in
-            while let self, let item = self.queue.first(where: { $0.duration == nil }) {
+            while let self, let item = self.playlist.firstWithoutDuration {
                 let info = try? await MediaProber(tools: tools).probe(item.url)
-                guard let index = self.queue.firstIndex(where: { $0.id == item.id }) else { continue }
                 // Zero marks "could not be read", so it is not tried again.
-                self.queue[index].duration = info?.durationSeconds ?? 0
+                self.playlist.setDuration(info?.durationSeconds ?? 0, for: item.url)
             }
             self?.durationTask = nil
         }
@@ -279,21 +303,30 @@ final class AppState {
         return types
     }()
 
-    func selectFile(_ url: URL) {
+    /// - Parameter defersSubtitles: leave converting the subtitles until the
+    ///   menu is opened or the video is cast.
+    func selectFile(_ url: URL, defersSubtitles: Bool = false) {
         let url = url.standardizedFileURL
-        if !queue.contains(where: { $0.url == url }) {
-            queue.append(QueueItem(url: url))
+        if playlist.add([url]) {
             loadMissingDurations()
         }
         selectedFile = url
         selectedMediaInfo = nil
         subtitleOptions = []
-        selectedSubtitleID = nil
-        selectedAudioIndex = nil
+        setTracks(audio: nil, subtitle: nil)
         errorMessage = nil
         discardPreparedSubtitles()
+        defersSubtitlePreparation = defersSubtitles
         probeTask?.cancel()
         probeTask = Task { await probeSelection(url) }
+    }
+
+    /// Sets the tracks without recording them as someone's choice.
+    private func setTracks(audio: Int?, subtitle: Int?) {
+        tracksAreUserChoice = false
+        selectedAudioIndex = audio
+        selectedSubtitleID = subtitle
+        tracksAreUserChoice = true
     }
 
     private func probeSelection(_ url: URL) async {
@@ -313,19 +346,43 @@ final class AppState {
         }
         guard selectedFile == url, !Task.isCancelled else { return }
 
+        // What was picked for this video last time wins over the defaults.
+        let remembered = await history.entry(forPath: url.path)?.tracks
+        guard selectedFile == url, !Task.isCancelled else { return }
+
         selectedMediaInfo = info
-        if let index = queue.firstIndex(where: { $0.url == url }) {
-            queue[index].duration = info.durationSeconds
-        }
-        let audio = Planner.selectAudio(from: info, preferred: nil)
-        selectedAudioIndex = audio?.index
+        playlist.setDuration(info.durationSeconds, for: url)
         let options = SubtitleCatalog.options(
             for: info,
             siblingFileNames: SubtitleCatalog.siblingFileNames(of: url)
         )
         subtitleOptions = options
-        selectedSubtitleID = SubtitleCatalog.defaultOption(in: options, audioLanguage: audio?.language)?.id
-        prepareSubtitles(options, for: info, tools: tools)
+        let tracks = TrackDefaults.resolve(media: info, subtitles: options, remembered: remembered)
+        setTracks(audio: tracks.audioStreamIndex, subtitle: tracks.subtitleID)
+        if !defersSubtitlePreparation {
+            prepareSubtitles(options, for: info, tools: tools)
+        }
+    }
+
+    /// Converts the selected video's subtitles if that was put off. Called
+    /// when the menu opens and before casting.
+    func prepareSubtitlesIfNeeded() {
+        guard defersSubtitlePreparation, let info = selectedMediaInfo, info.url == selectedFile,
+              let tools = FFTools.locate()
+        else { return }
+        defersSubtitlePreparation = false
+        prepareSubtitles(subtitleOptions, for: info, tools: tools)
+    }
+
+    /// Remembers the tracks now selected as this video's.
+    private func rememberTrackChoice() {
+        guard tracksAreUserChoice, let file = selectedFile, selectedMediaInfo?.url == file else { return }
+        let subtitle: TrackChoice.Subtitle = subtitleOptions
+            .first { $0.id == selectedSubtitleID }
+            .map { .named($0.label) } ?? .off
+        let choice = TrackChoice(audioStreamIndex: selectedAudioIndex, subtitle: subtitle)
+        let title = file.deletingPathExtension().lastPathComponent
+        Task { await history.setTracks(choice, path: file.path, title: title) }
     }
 
     /// Converts every subtitle to WebVTT in the background, so they are ready
@@ -360,6 +417,7 @@ final class AppState {
     /// The converted subtitles. Waits for the conversion when a subtitle is
     /// wanted; otherwise only briefly, so a slow disk never delays the film.
     private func subtitlesForCasting(wanted: Bool) async -> [Int: URL] {
+        prepareSubtitlesIfNeeded()
         let deadline = ContinuousClock.now + .seconds(wanted ? 120 : 3)
         if preparedSubtitles == nil, wanted {
             connectingStatus = "Preparing subtitles…"
@@ -384,9 +442,70 @@ final class AppState {
             return
         }
         selectFile(url)
-        if let deviceName = entry.deviceName, !deviceName.hasPrefix("AirPlay") {
+        guard let deviceName = entry.deviceName else { return }
+        if deviceName.hasPrefix("AirPlay") {
+            // Castor cannot pick an Apple TV for you (macOS only lets a person
+            // do that), but it can have the video ready for when you do.
+            startAirPlay()
+        } else {
             cast(toDeviceNamed: deviceName, reportsFailure: false)
         }
+    }
+
+    // MARK: - Saved session
+
+    /// Writes the playlist and selection. Writes queue up behind each other,
+    /// so the file always ends on the latest state.
+    private func saveSession() {
+        guard sessionRestored else { return }
+        let paths = playlist.items.map(\.url.path)
+        let selected = selectedFile?.path
+        updateSession { session in
+            session.playlist = paths
+            session.selectedPath = selected
+        }
+    }
+
+    private func updateSession(_ change: @escaping @Sendable (inout SavedSession) -> Void) {
+        let store = sessionStore
+        let previous = sessionSaveTask
+        sessionSaveTask = Task {
+            await previous?.value
+            await store.update(change)
+        }
+    }
+
+    /// Puts back the playlist and selection of the last run and, when asked
+    /// to, the video that was playing.
+    private func restoreSession() async {
+        let saved = await sessionStore.load().keepingFiles { FileManager.default.fileExists(atPath: $0) }
+        // Videos opened while this loaded come after what was already there.
+        let openedAtLaunch = playlist.items.map(\.url)
+        var restored = Playlist(urls: saved.playlist.map { URL(fileURLWithPath: $0) })
+        restored.add(openedAtLaunch)
+        let startedByOpening = selectedFile != nil || playback != nil || isConnecting
+        sessionRestored = true
+        playlist = restored
+        loadMissingDurations()
+
+        // The note is for this launch only; playing writes a new one.
+        if saved.interrupted != nil {
+            updateSession { $0.interrupted = nil }
+        }
+        guard !startedByOpening else { return }
+        if resumesOnLaunch, let interrupted = saved.interrupted,
+           let entry = await history.entry(forPath: interrupted.path), entry.isResumable {
+            Self.log.info("Resuming what was playing when Castor last quit")
+            resume(entry)
+        } else if let selected = saved.selectedPath {
+            selectFile(URL(fileURLWithPath: selected), defersSubtitles: true)
+        }
+    }
+
+    /// Notes what is playing, for resuming at the next launch.
+    private func markInterrupted(_ file: URL, deviceName: String) {
+        let marker = SavedSession.Interrupted(path: file.path, deviceName: deviceName)
+        updateSession { $0.interrupted = marker }
     }
 
     private func refreshHistory() async {
@@ -613,6 +732,7 @@ final class AppState {
                 volume: try? await client.volume()
             )
             updateSleepPrevention()
+            markInterrupted(file, deviceName: device.name)
             startCastStatusUpdates(for: client)
             Self.log.info("Casting started with \(subtitleTracks.count) subtitle track(s)")
         } catch {
@@ -687,6 +807,7 @@ final class AppState {
                 duration: media.info.durationSeconds
             )
             updateSleepPrevention()
+            markInterrupted(file, deviceName: "AirPlay")
             startAirPlayStatusUpdates()
             Self.log.info("AirPlay session started")
         } catch {
@@ -977,19 +1098,29 @@ final class AppState {
     /// Stops everything before the app quits: the device stops asking a
     /// server that is about to vanish, ffmpeg exits, temporary files go.
     func shutdown() async {
-        await stopSession()
+        // Quitting mid-film leaves the note that lets the next launch resume.
+        await stopSession(keepsResumeNote: true)
         discardPreparedSubtitles()
         await server.stop()
         serverStarted = false
+        await sessionSaveTask?.value
     }
 
     /// - Parameters:
     ///   - notifyDevice: tell the device to stop (false when it already has).
     ///   - finished: the video played to its end, so it is not offered for
     ///     resuming.
-    private func stopSession(notifyDevice: Bool = true, finished: Bool = false) async {
+    ///   - keepsResumeNote: Castor is quitting, not being told to stop.
+    private func stopSession(
+        notifyDevice: Bool = true,
+        finished: Bool = false,
+        keepsResumeNote: Bool = false
+    ) async {
         statusTask?.cancel()
         statusTask = nil
+        if !keepsResumeNote, playback != nil {
+            updateSession { $0.interrupted = nil }
+        }
         let endedBackend = backend
         let endedFile = activeFile
         let endedPlayback = playback
@@ -1049,8 +1180,9 @@ extension AppState {
     func loadSnapshotFixture(playing: Bool) {
         let folder = URL(fileURLWithPath: "/Films/Series")
         let names = ["Twin Peaks S01E01.mkv", "Twin Peaks S01E02.mkv", "Twin Peaks S01E03.mkv", "Les reportages de Vincent Lagaf - le péril jeune.mkv"]
-        queue = names.enumerated().map { index, name in
-            QueueItem(url: folder.appendingPathComponent(name), duration: [2827, 3251, 2806, 4891][index])
+        playlist = Playlist(urls: names.map { folder.appendingPathComponent($0) })
+        for (item, duration) in zip(queue, [2827.0, 3251, 2806, 4891]) {
+            playlist.setDuration(duration, for: item.url)
         }
         selectedFile = queue[1].url
         selectedMediaInfo = MediaInfo(
@@ -1064,12 +1196,11 @@ extension AppState {
             ],
             subtitles: []
         )
-        selectedAudioIndex = 1
         subtitleOptions = [
             SubtitleOption(id: 3, label: "English", language: "eng", source: .embedded(streamIndex: 3)),
             SubtitleOption(id: 4, label: "French (burned in)", language: "fre", source: .burnIn(streamIndex: 4)),
         ]
-        selectedSubtitleID = 3
+        setTracks(audio: 1, subtitle: 3)
         if playing {
             playback = Playback(
                 deviceName: "Living Room TV", title: queue[1].title, state: .playing,

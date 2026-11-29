@@ -11,20 +11,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #if DEBUG
     /// Development aid: `CASTOR_UI_SNAPSHOT=/tmp/menu.png` renders the menu
     /// with sample content to a picture and exits (`CASTOR_UI_SNAPSHOT_IDLE=1`
-    /// for the nothing-playing state).
+    /// for the nothing-playing state, `CASTOR_UI_SNAPSHOT_LIVE=1` for whatever
+    /// the app really restored at launch).
     func applicationDidFinishLaunching(_ notification: Notification) {
         let environment = ProcessInfo.processInfo.environment
         guard let path = environment["CASTOR_UI_SNAPSHOT"] else { return }
-        appState.loadSnapshotFixture(playing: environment["CASTOR_UI_SNAPSHOT_IDLE"] == nil)
+        let live = environment["CASTOR_UI_SNAPSHOT_LIVE"] != nil
+        if !live {
+            appState.loadSnapshotFixture(playing: environment["CASTOR_UI_SNAPSHOT_IDLE"] == nil)
+        }
         let host = NSHostingView(rootView: MenuContent().environment(appState))
         let size = host.fittingSize
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless], backing: .buffered, defer: false
         )
+        // A fixed appearance and backdrop, so the picture reads the same
+        // whatever the Mac is set to.
+        window.appearance = NSAppearance(named: .aqua)
+        window.backgroundColor = .windowBackgroundColor
         window.contentView = host
         window.orderFrontRegardless()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (live ? 3 : 1)) {
+            host.layoutSubtreeIfNeeded()
+            window.setContentSize(host.fittingSize)
             if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
                 host.cacheDisplay(in: host.bounds, to: bitmap)
                 try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
@@ -39,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Several files opened at once are one playlist, not competing picks.
         let files = urls.filter(\.isFileURL)
         if files.count > 1 {
-            appState.add(files)
+            appState.open(files)
         }
         for url in urls where !url.isFileURL || files.count == 1 {
             appState.handle(url: url)

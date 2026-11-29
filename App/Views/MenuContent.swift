@@ -46,6 +46,7 @@ struct MenuContent: View {
         }
         .padding(12)
         .frame(width: 330)
+        .onAppear { appState.prepareSubtitlesIfNeeded() }
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter(\.isFileURL)
             guard !files.isEmpty else { return false }
@@ -151,6 +152,7 @@ struct MenuContent: View {
         @Bindable var appState = appState
         return VStack(alignment: .leading, spacing: 6) {
             Toggle("Play the next video automatically", isOn: $appState.playsNextAutomatically)
+            Toggle("Resume what was playing when Castor opens", isOn: $appState.resumesOnLaunch)
             Toggle("Open Castor at login", isOn: $appState.opensAtLogin)
             Toggle("Always re-encode (compatibility mode)", isOn: $appState.forceTranscode)
         }
