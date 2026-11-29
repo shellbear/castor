@@ -111,11 +111,6 @@ struct MenuContent: View {
             .pickerStyle(.menu)
             .controlSize(.small)
             .disabled(appState.isConnecting)
-            if appState.playback != nil, appState.playback?.canSwitchSubtitles == false {
-                Text("Subtitles are not sent over AirPlay yet.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 

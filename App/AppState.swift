@@ -18,8 +18,6 @@ final class AppState {
         /// 0…1 when the device reports a volume Castor can set (Chromecast).
         var volume: Double?
         var isAdjustingVolume = false
-        /// Subtitles can be switched while this plays (Chromecast only).
-        var canSwitchSubtitles = false
     }
 
     private enum Backend {
@@ -334,7 +332,8 @@ final class AppState {
     private func prepareMedia(
         file: URL,
         capabilities: DeviceCapabilities,
-        tools: FFTools
+        tools: FFTools,
+        renditions: [HLSSubtitleRendition] = []
     ) async throws -> (url: URL, contentType: String, info: CastorEngine.MediaInfo, plan: PlayPlan) {
         if !serverStarted {
             try await server.start()
@@ -357,7 +356,9 @@ final class AppState {
             device: capabilities,
             options: .init(
                 forceTranscode: forceTranscode,
-                preferredAudioStreamIndex: selectedFile == file ? selectedAudioIndex : nil
+                preferredAudioStreamIndex: selectedFile == file ? selectedAudioIndex : nil,
+                // Subtitles inside the stream need a stream to be inside of.
+                forceHLS: !renditions.isEmpty
             )
         )
         Self.log.info("Plan: video \(String(describing: plan.video), privacy: .public), audio \(String(describing: plan.audio), privacy: .public), delivery \(String(describing: plan.delivery), privacy: .public)")
@@ -368,7 +369,7 @@ final class AppState {
             let url = try await server.share(file)
             return (url, MIMEType.forPathExtension(file.pathExtension), info, plan)
         }
-        let session = try HLSSession(media: info, plan: plan, tools: tools)
+        let session = try HLSSession(media: info, plan: plan, tools: tools, subtitles: renditions)
         try await session.start()
         let url = try await server.register(session)
         hlsSession = session
@@ -440,8 +441,7 @@ final class AppState {
                 title: title,
                 position: startTime,
                 duration: media.info.durationSeconds,
-                volume: try? await client.volume(),
-                canSwitchSubtitles: true
+                volume: try? await client.volume()
             )
             updateSleepPrevention()
             startCastStatusUpdates(for: client)
@@ -465,18 +465,48 @@ final class AppState {
         ffmpegMissing = false
 
         do {
-            let media = try await prepareMedia(file: file, capabilities: .appleTV, tools: tools)
+            // AirPlay only shows subtitles that are part of the stream, so
+            // every converted one goes in as a rendition.
+            var renditions: [HLSSubtitleRendition] = []
+            if selectedFile == file {
+                await probeTask?.value
+                if !subtitleOptions.isEmpty {
+                    let files = await subtitlesForCasting(wanted: selectedSubtitleID != nil)
+                    renditions = subtitleOptions.compactMap { option in
+                        files[option.id].map {
+                            HLSSubtitleRendition(
+                                id: option.id,
+                                name: option.label,
+                                language: option.language,
+                                isForced: option.isForced,
+                                file: $0
+                            )
+                        }
+                    }
+                }
+            }
+            let media = try await prepareMedia(
+                file: file,
+                capabilities: .appleTV,
+                tools: tools,
+                renditions: renditions
+            )
             let startTime: Double
             if let startAt {
                 startTime = startAt
             } else {
                 startTime = await resumePosition(for: file)
             }
-            airplay.load(url: media.url, startTime: startTime)
+            airplay.load(
+                url: media.url,
+                startTime: startTime,
+                subtitleName: renditions.first { $0.id == selectedSubtitleID }?.name
+            )
             backend = .airplay
             activeFile = file
             activeAudioIndex = media.plan.audioStreamIndex
-            loadedSubtitleIDs = []
+            loadedSubtitleIDs = Set(renditions.map(\.id))
+            activeSubtitleDirectory = renditions.isEmpty ? nil : subtitleDirectory
             lastSavedPosition = .infinity
             let title = file.deletingPathExtension().lastPathComponent
             playback = Playback(
@@ -530,16 +560,18 @@ final class AppState {
     }
 
     private func subtitleSelectionChanged() {
-        guard isPlayingSelectedFile, case .chromecast(let client, _) = backend else { return }
-        guard let id = selectedSubtitleID else {
-            Task { try? await client.setActiveSubtitle(nil) }
-            return
-        }
-        if loadedSubtitleIDs.contains(id) {
-            Task { try? await client.setActiveSubtitle(id) }
-        } else {
+        guard isPlayingSelectedFile, let backend else { return }
+        if let id = selectedSubtitleID, !loadedSubtitleIDs.contains(id) {
             // Converted after the video was loaded: load again with it.
             reloadPlayback()
+            return
+        }
+        switch backend {
+        case .chromecast(let client, _):
+            let id = selectedSubtitleID
+            Task { try? await client.setActiveSubtitle(id) }
+        case .airplay:
+            airplay.selectSubtitle(named: subtitleOptions.first { $0.id == selectedSubtitleID }?.label)
         }
     }
 

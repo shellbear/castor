@@ -12,6 +12,18 @@ public enum LanguageNames {
         "per": "fas", "rum": "ron", "slo": "slk", "tib": "bod", "wel": "cym",
     ]
 
+    /// The code as players expect it in a playlist: two letters when the
+    /// language has such a code ("fre" → "fr"), else the three-letter one.
+    public static func bcp47(forCode code: String?) -> String? {
+        guard let code = code?.lowercased(), !code.isEmpty, code != "und" else { return nil }
+        let language = code.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? code
+        let normalized = bibliographicCodes[language] ?? language
+        guard normalized.allSatisfy({ $0.isLetter && $0.isASCII }), (2...3).contains(normalized.count) else {
+            return nil
+        }
+        return Locale.LanguageCode(normalized).identifier(.alpha2) ?? normalized
+    }
+
     /// The language's name in `locale`, or nil for a missing, undetermined or
     /// unknown code.
     public static func name(forCode code: String?, locale: Locale = .current) -> String? {

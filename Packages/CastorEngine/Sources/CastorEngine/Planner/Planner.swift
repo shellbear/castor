@@ -6,10 +6,18 @@ public enum Planner {
     public struct Options: Sendable {
         public var forceTranscode: Bool
         public var preferredAudioStreamIndex: Int?
+        /// Never serve the original file, even when it would play: needed
+        /// when subtitles have to travel inside the stream (AirPlay).
+        public var forceHLS: Bool
 
-        public init(forceTranscode: Bool = false, preferredAudioStreamIndex: Int? = nil) {
+        public init(
+            forceTranscode: Bool = false,
+            preferredAudioStreamIndex: Int? = nil,
+            forceHLS: Bool = false
+        ) {
             self.forceTranscode = forceTranscode
             self.preferredAudioStreamIndex = preferredAudioStreamIndex
+            self.forceHLS = forceHLS
         }
     }
 
@@ -42,7 +50,7 @@ public enum Planner {
         let usesDefaultAudio = audio?.index == selectAudio(from: media, preferred: nil)?.index
         let delivery: PlayPlan.Delivery =
             (videoAction == .copy && audioAction == .copy && usesDefaultAudio
-                && media.isMP4Family && device.supportsDirectFile)
+                && !options.forceHLS && media.isMP4Family && device.supportsDirectFile)
             ? .directFile : .hls
 
         return PlayPlan(

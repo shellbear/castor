@@ -90,7 +90,7 @@ public actor StreamServer {
             throw ServerError.noLocalAddress
         }
         hlsSessions[session.id] = session
-        guard let url = URL(string: "http://\(host):\(port)/hls/\(session.id)/index.m3u8") else {
+        guard let url = URL(string: "http://\(host):\(port)/hls/\(session.id)/\(session.entryPlaylistName)") else {
             hlsSessions[session.id] = nil
             throw ServerError.noLocalAddress
         }
@@ -130,13 +130,13 @@ public actor StreamServer {
         }
 
         do {
-            if fileName == "index.m3u8" {
+            if fileName.hasSuffix(".m3u8") {
                 var headers: HTTPHeaders = [
                     .contentType: MIMEType.forPathExtension("m3u8"),
                     .cacheControl: "no-cache",
                 ]
                 headers = Self.withCORS(headers)
-                let playlist = try await session.playlistData()
+                let playlist = try await session.playlistData(named: fileName)
                 return HTTPResponse(statusCode: .ok, headers: headers, body: playlist)
             }
             let fileURL = try await session.fileURL(forRequested: fileName)

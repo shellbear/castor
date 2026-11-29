@@ -71,7 +71,22 @@ public enum SubtitleCatalog {
                 source: .sidecar(folder.appendingPathComponent(sidecar.fileName))
             ))
         }
-        return options
+        return uniquelyLabeled(options)
+    }
+
+    /// Two tracks in the same language get "English" and "English 2": the
+    /// label is how a viewer, and an AirPlay device, tells them apart.
+    static func uniquelyLabeled(_ options: [SubtitleOption]) -> [SubtitleOption] {
+        var seen: [String: Int] = [:]
+        return options.map { option in
+            var option = option
+            let count = (seen[option.label] ?? 0) + 1
+            seen[option.label] = count
+            if count > 1 {
+                option.label += " \(count)"
+            }
+            return option
+        }
     }
 
     /// Names of the files in `folder`, or none if it cannot be read.
