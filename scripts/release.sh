@@ -49,7 +49,8 @@ gh run watch "$ci_id" --exit-status > /dev/null || fail "CI failed on main, noth
 echo "CI passed on main"
 
 # --- tag and push ------------------------------------------------------------
-git tag -a "$tag" -m "castor $version"
+# The commit CI just passed, whatever HEAD has become in the meantime.
+git tag -a "$tag" -m "castor $version" "$head"
 git push --quiet origin "$tag"
 echo "pushed $tag; waiting for the Release workflow"
 

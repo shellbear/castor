@@ -13,6 +13,10 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
+      # The same Xcode the Release workflow builds with.
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: latest-stable
       - name: Install build tools
         run: brew install xcodegen ffmpeg
       - name: Generate project
@@ -32,6 +36,10 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
+      # The same Xcode the Release workflow builds with.
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: latest-stable
       - name: Install build tools
         run: brew install xcodegen ffmpeg nasm
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -1,4 +1,5 @@
-import AVFoundation
+// Older SDKs do not mark AVFoundation's media-selection types Sendable.
+@preconcurrency import AVFoundation
 import Foundation
 
 /// AirPlay via AVPlayer external playback: when the user routes to an Apple
