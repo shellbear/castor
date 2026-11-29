@@ -34,7 +34,7 @@ struct MenuContent: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if appState.ffmpegMissing {
-                Text("ffmpeg not found — install it with `brew install ffmpeg`.")
+                Text("ffmpeg not found. This build expects Homebrew's: `brew install ffmpeg`.")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }

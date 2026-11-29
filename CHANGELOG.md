@@ -9,23 +9,53 @@ release notes, so every release needs a `## [X.Y.Z] - YYYY-MM-DD` heading here.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
 ### Added
 
-- **Audio track choice.** Films with several audio tracks get a picker
-  ("French · 5.1 · AC3"); changing it while playing restarts at the same spot.
-- **Subtitles you can switch while watching.** Every text subtitle is sent to
-  the Chromecast up front, so changing or hiding subtitles is instant.
+- **Homebrew install.** `brew install shellbear/tap/castor` installs the app
+  and a `castor` command. Nothing else is needed: Castor now carries its own
+  ffmpeg.
+- **Downloadable builds.** Every release ships a universal archive plus
+  smaller Apple Silicon and Intel ones, with SHA-256 checksums.
+- **Playlist.** Queue several videos or a whole folder; each shows its length,
+  and the next one starts by itself on the same device. Previous and next
+  buttons join the player.
+- **Subtitles over AirPlay.** Subtitles now reach Apple TVs too, and can be
+  changed while watching.
+- **Blu-ray and DVD subtitles.** Picture-based tracks (PGS, VobSub) are listed
+  and, when chosen, drawn into the video.
 - **Subtitle files next to the video.** `Film.srt`, `Film.en.srt`,
   `Film.fr.forced.ass` and `.vtt` files are picked up automatically.
+- **Subtitles you can switch while watching.** Every text subtitle is sent to
+  the device up front, so changing or hiding subtitles is instant.
+- **Audio track choice.** Films with several audio tracks get a picker
+  ("French · 5.1 · AC3"); changing it while playing restarts at the same spot.
+- **Media keys.** The keyboard's play/pause and skip keys, headphone buttons
+  and Control Center control what plays on the TV.
 - **Volume and skip buttons.** A volume slider for Chromecast, and buttons to
   jump back 10 or ahead 30 seconds.
+- **Open at login**, in the settings behind the gear button.
+- **`castor` command.** Opens the menu bar app and drives it from a terminal:
+  `castor cast <video>`, `castor toggle`, `castor stop`, `castor resume-last`.
 - **Open videos with Castor.** Finder's Open With, `open -a Castor film.mkv`,
-  and dropping a file on the menu all select the video.
+  and dropping files or folders on the menu all add to the playlist.
 - **Activity log.** Commands, playback decisions and failures go to the
   system log (`log show --predicate 'subsystem == "com.shellbear.Castor"'`).
+- **New app icon.** A close-up beaver face, with a matching menu bar icon.
 
 ### Changed
 
+- **Conversions stay on the GPU.** When a video has to be re-encoded, frames
+  go from VideoToolbox's decoder through its scaler to its encoder without
+  being copied to main memory: the same speed for about a fifth of the CPU
+  time and half the memory. Sources VideoToolbox cannot decode fall back to
+  software decoding automatically.
+- **Better picture when converting.** Devices that decode HEVC get 10-bit
+  HEVC when the source is 10-bit, so bit depth and HDR survive; 4K sources
+  stay 4K for them.
+- **Better sound when converting.** Audio is encoded with Apple's AAC
+  encoder, with more bitrate for surround tracks.
 - The Mac no longer goes to sleep while a video is playing.
 - `castor cast <video> --device NAME` and `castor://cast?…&device=NAME` wait
   up to 15 seconds for the device to be found, so they work right after launch.
@@ -37,6 +67,8 @@ release notes, so every release needs a `## [X.Y.Z] - YYYY-MM-DD` heading here.
 
 ### Fixed
 
+- A 4K file sent to a 1080p Chromecast is now scaled down instead of failing
+  to play.
 - When a video ends, is stopped from the TV, or another app takes over the TV,
   Castor now notices: the player disappears and a finished film leaves
   Continue Watching.
@@ -46,21 +78,6 @@ release notes, so every release needs a `## [X.Y.Z] - YYYY-MM-DD` heading here.
   temporary files; leftovers from a crash are cleaned up at the next launch.
 - Picking a non-default audio track on a file that could be played directly
   no longer plays the default track.
-
-## [0.2.0] - 2026-11-29
-
-### Added
-
-- **Homebrew install.** `brew install shellbear/tap/castor` installs the app
-  together with ffmpeg, which Castor needs to read and convert videos.
-- **`castor` command.** Opens the menu bar app and drives it from a terminal:
-  `castor cast <video>`, `castor toggle`, `castor stop`, `castor resume-last`.
-- **Downloadable builds.** Every release ships a universal archive plus
-  smaller Apple Silicon and Intel ones, with SHA-256 checksums.
-- **New app icon.** A close-up beaver face, with a matching menu bar icon.
-
-### Fixed
-
 - The app reported its version as 1.0 instead of the real release number.
 
 ## [0.1.0] - 2026-07-06
