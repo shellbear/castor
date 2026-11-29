@@ -128,6 +128,9 @@ final class AppState {
     private var activeFile: URL?
     private var activeAudioIndex: Int?
     private var activeBurnInIndex: Int?
+    /// The audio tracks the playing stream carries side by side, by stream
+    /// index, under the names they have in it. Empty when it carries one.
+    private var switchableAudio: [Int: String] = [:]
     private var loadedSubtitleIDs: Set<Int> = []
     private var lastSavedPosition: Double = .infinity
     private var pendingCast: PendingCast?
@@ -619,8 +622,9 @@ final class AppState {
         file: URL,
         capabilities: DeviceCapabilities,
         tools: FFTools,
-        renditions: [HLSSubtitleRendition] = []
-    ) async throws -> (url: URL, contentType: String, info: CastorEngine.MediaInfo, plan: PlayPlan) {
+        renditions: [HLSSubtitleRendition] = [],
+        separateAudioTracks: Bool = false
+    ) async throws -> (url: URL, contentType: String, info: CastorEngine.MediaInfo, plan: PlayPlan, audio: [HLSAudioRendition]) {
         if !serverStarted {
             try await server.start()
             serverStarted = true
@@ -645,7 +649,8 @@ final class AppState {
                 preferredAudioStreamIndex: selectedFile == file ? selectedAudioIndex : nil,
                 // Subtitles inside the stream need a stream to be inside of.
                 forceHLS: !renditions.isEmpty,
-                burnInSubtitleStreamIndex: selectedFile == file ? selectedBurnInIndex : nil
+                burnInSubtitleStreamIndex: selectedFile == file ? selectedBurnInIndex : nil,
+                separateAudioTracks: separateAudioTracks
             )
         )
         Self.log.info("Plan: \(plan.summary, privacy: .public)")
@@ -654,13 +659,13 @@ final class AppState {
 
         if plan.isDirectPlay {
             let url = try await server.share(file)
-            return (url, MIMEType.forPathExtension(file.pathExtension), info, plan)
+            return (url, MIMEType.forPathExtension(file.pathExtension), info, plan, [])
         }
         let session = try HLSSession(media: info, plan: plan, tools: tools, subtitles: renditions)
         try await session.start()
         let url = try await server.register(session)
         hlsSession = session
-        return (url, "application/vnd.apple.mpegurl", info, plan)
+        return (url, "application/vnd.apple.mpegurl", info, plan, session.audio)
     }
 
     private func resumePosition(for file: URL) async -> Double {
@@ -778,8 +783,12 @@ final class AppState {
                 file: file,
                 capabilities: .appleTV,
                 tools: tools,
-                renditions: renditions
+                renditions: renditions,
+                // An Apple TV switches between audio tracks sent side by
+                // side, so changing language does not reload the video.
+                separateAudioTracks: true
             )
+            let audioNames = Dictionary(uniqueKeysWithValues: media.audio.map { ($0.streamIndex, $0.name) })
             let startTime: Double
             if let startAt {
                 startTime = startAt
@@ -789,10 +798,12 @@ final class AppState {
             airplay.load(
                 url: media.url,
                 startTime: startTime,
-                subtitleName: renditions.first { $0.id == selectedSubtitleID }?.name
+                subtitleName: renditions.first { $0.id == selectedSubtitleID }?.name,
+                audioName: media.plan.audioStreamIndex.flatMap { audioNames[$0] }
             )
             backend = .airplay
             activeFile = file
+            switchableAudio = audioNames
             activeAudioIndex = media.plan.audioStreamIndex
             activeBurnInIndex = media.plan.burnInSubtitleStreamIndex
             loadedSubtitleIDs = Set(renditions.map(\.id))
@@ -846,7 +857,13 @@ final class AppState {
     }
 
     private func audioSelectionChanged() {
-        guard isPlayingSelectedFile, selectedAudioIndex != nil, selectedAudioIndex != activeAudioIndex else { return }
+        guard isPlayingSelectedFile, let selected = selectedAudioIndex, selected != activeAudioIndex else { return }
+        if case .airplay = backend, let name = switchableAudio[selected] {
+            // Already in the stream: the sound changes, the picture carries on.
+            airplay.selectAudio(named: name)
+            activeAudioIndex = selected
+            return
+        }
         reloadPlayback()
     }
 
@@ -1131,6 +1148,7 @@ final class AppState {
         activeFile = nil
         activeAudioIndex = nil
         activeBurnInIndex = nil
+        switchableAudio = [:]
         loadedSubtitleIDs = []
         playback = nil
         hlsSession = nil

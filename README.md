@@ -70,12 +70,20 @@ your Homebrew prefix (or `/usr/local`).
   by itself on the same device
 - 🔍 **Full seeking, even mid-transcode** — a predicted VOD playlist plus
   keyframe-aligned encoder restarts means the seek bar always spans the whole
-  film
+  film, and every restart lands on the same clock so sound stays with the
+  picture
 - 💬 **Subtitles** — text tracks (SRT/ASS) inside the file or in files next to
   it, on Chromecast and AirPlay alike, switchable while watching. Blu-ray and
   DVD picture subtitles (PGS/VobSub) are burned into the video. Forced tracks
   are enabled automatically to match the audio language
-- 🔊 **Audio tracks** — pick the language; only that track is sent
+- 🔊 **Audio tracks** — pick the language. Over AirPlay every track is sent
+  side by side and switching is instant; a Chromecast gets the chosen track
+  and restarts at the same spot when it changes
+- 🧠 **Remembers** — the playlist, and the audio and subtitle tracks you
+  picked for each video, are there at the next launch; optionally what was
+  playing when you quit resumes by itself
+- 🎬 **AV1** — decoded by the AV1 chip on Macs that have one (M3 and later)
+  and in software everywhere else
 - ⌨️ **Media keys** — the keyboard's play/pause, headphone buttons and Control
   Center drive the TV
 - ⏯️ **Resumable** — progress is saved continuously; quit mid-movie and pick
@@ -255,8 +263,9 @@ Later:
   HEVC-capable devices intact and is not converted for the others)
 - DLNA/UPnP for Smart TVs without Cast or AirPlay
 - Screen mirroring
-- Styled-ASS fidelity, AV1 software decoding in the bundled ffmpeg
-- Multi-audio HLS renditions (switch language without restarting)
+- Styled-ASS fidelity
+- Instant audio switching on Chromecast too (AirPlay has it; Chromecast's
+  needs a device to verify against)
 - Raycast extension on top of the `castor://` scheme
 - Sparkle auto-updates
 

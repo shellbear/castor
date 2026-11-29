@@ -9,6 +9,40 @@ release notes, so every release needs a `## [X.Y.Z] - YYYY-MM-DD` heading here.
 
 ## [Unreleased]
 
+### Added
+
+- **Castor remembers the playlist.** The queue and the selected video are
+  back at the next launch.
+- **Castor remembers your tracks.** The audio and subtitle tracks picked for
+  a video are used again the next time it plays.
+- **Resume when Castor opens**, a setting behind the gear button: what was on
+  a device when Castor quit (or the Mac restarted) starts again at the same
+  spot. Off by default.
+- **Change audio language instantly over AirPlay.** Every audio track is now
+  sent alongside the video, so switching no longer restarts it. Chromecast
+  still restarts at the same position.
+- **AV1 on every Mac.** Castor's ffmpeg now includes the dav1d decoder, so AV1
+  files convert on Macs without an AV1 chip (before the M3). Macs with one
+  keep using it.
+
+### Changed
+
+- Continue Watching for a video last played over AirPlay now loads it, ready
+  for the Apple TV to be picked.
+- Opening several videos at once selects the first of them, whatever was
+  selected before.
+
+### Fixed
+
+- **Sound out of step after seeking.** When a video was being converted and
+  its audio was not, jumping ahead could leave the sound several seconds
+  behind the picture. Every seek now lands picture and sound on the same
+  clock.
+- A seek that arrived while the previous one was still starting could restart
+  the conversion twice.
+- A device asking for the stream's header in the instant ffmpeg was writing
+  it could be handed half of it.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

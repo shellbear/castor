@@ -54,6 +54,8 @@ if [ -n "$(git -C "$tap_dir" status --porcelain)" ]; then
 fi
 git -C "$tap_dir" pull --quiet --ff-only
 
+desc="Stream any video from your Mac to Apple TV and Chromecast"
+
 tmp="$(mktemp)"
 base="$(mktemp)"
 trap 'rm -f "$tmp" "$base"' EXIT
@@ -65,7 +67,7 @@ if [ -f "$formula" ]; then
 else
   cat > "$base" <<'FORMULA'
 class Castor < Formula
-  desc "Stream any video from your Mac to Apple TV, Chromecast and Smart TVs"
+  desc ""
   homepage "https://github.com/shellbear/castor"
   version "0.0.0"
   license "MIT"
@@ -104,7 +106,8 @@ end
 FORMULA
 fi
 
-awk -v version="$version" -v arm="$arm_sha" -v intel="$intel_sha" '
+awk -v version="$version" -v arm="$arm_sha" -v intel="$intel_sha" -v desc="$desc" '
+  /^[[:space:]]*desc "/      { sub(/"[^"]*"/, "\"" desc "\"") }
   /^[[:space:]]*on_arm do/   { arch = "arm" }
   /^[[:space:]]*on_intel do/ { arch = "intel" }
   /^[[:space:]]*end/         { arch = "" }
