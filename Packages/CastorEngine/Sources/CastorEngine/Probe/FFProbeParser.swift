@@ -10,6 +10,7 @@ struct FFProbeDocument: Decodable {
         let width: Int?
         let height: Int?
         let pix_fmt: String?
+        let color_transfer: String?
         let r_frame_rate: String?
         let channels: Int?
         let disposition: [String: Int]?
@@ -52,7 +53,8 @@ extension MediaInfo {
                     width: stream.width ?? 0,
                     height: stream.height ?? 0,
                     pixelFormat: stream.pix_fmt,
-                    frameRate: Self.parseFraction(stream.r_frame_rate)
+                    frameRate: Self.parseFraction(stream.r_frame_rate),
+                    colorTransfer: Self.knownValue(stream.color_transfer)
                 ))
             case "audio":
                 guard let codec = stream.codec_name else { continue }
@@ -87,6 +89,12 @@ extension MediaInfo {
             audio: audio,
             subtitles: subtitles
         )
+    }
+
+    /// ffprobe writes "unknown" (or nothing) for what a file does not say.
+    static func knownValue(_ text: String?) -> String? {
+        guard let text, !text.isEmpty, text != "unknown", text != "unspecified" else { return nil }
+        return text
     }
 
     /// "24000/1001" → 23.976…

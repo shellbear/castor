@@ -38,6 +38,10 @@ public struct VideoStream: Sendable, Equatable {
     public var height: Int
     public var pixelFormat: String?
     public var frameRate: Double?
+    /// ffprobe's name for how brightness is encoded: "bt709" for ordinary
+    /// video, "smpte2084" (HDR10, Dolby Vision's base) or "arib-std-b67"
+    /// (HLG) for HDR. nil when the file does not say.
+    public var colorTransfer: String?
 
     public init(
         index: Int,
@@ -46,7 +50,8 @@ public struct VideoStream: Sendable, Equatable {
         width: Int,
         height: Int,
         pixelFormat: String? = nil,
-        frameRate: Double? = nil
+        frameRate: Double? = nil,
+        colorTransfer: String? = nil
     ) {
         self.index = index
         self.codec = codec
@@ -55,6 +60,13 @@ public struct VideoStream: Sendable, Equatable {
         self.height = height
         self.pixelFormat = pixelFormat
         self.frameRate = frameRate
+        self.colorTransfer = colorTransfer
+    }
+
+    /// High dynamic range: brightness values that only mean something to an
+    /// HDR display, and look grey and flat when shown as ordinary video.
+    public var isHDR: Bool {
+        colorTransfer == "smpte2084" || colorTransfer == "arib-std-b67"
     }
 
     /// 10 for yuv420p10le etc., 8 otherwise.

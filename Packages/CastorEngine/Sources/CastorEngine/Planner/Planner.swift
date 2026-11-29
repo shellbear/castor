@@ -100,7 +100,10 @@ public enum Planner {
             audioStreamIndex: audio?.index,
             scaledSize: scaledSize,
             burnInSubtitleStreamIndex: burnIn,
-            audioRenditions: renditions
+            audioRenditions: renditions,
+            // H.264 here is 8-bit, which cannot carry HDR; HEVC output keeps
+            // it, for the device (or its television) to deal with.
+            toneMapsToSDR: videoAction == .encodeH264 && video.isHDR
         )
     }
 

@@ -180,41 +180,68 @@ enum FFmpegArgs {
         let tenBitOutput = plan.video == .encodeHEVC && tenBitSource
         let scale = plan.scaledSize
         let onGPU = pipeline == .hardware
-        let gpuScale = onGPU && capabilities.hasVideoToolboxScaler
+        let hasGPUScaler = capabilities.hasVideoToolboxScaler
+        // HDR to SDR is done by VideoToolbox's scaler (told the colours to
+        // aim for, it tone-maps), so it needs that filter and nothing else:
+        // it costs no measurable time and keeps frames on the GPU.
+        let toneMap = plan.toneMapsToSDR && hasGPUScaler
+        /// What frames look like once downloaded from the GPU.
+        let memoryFormat = tenBitSource ? "p010le" : "nv12"
         var graph = VideoGraph()
+
+        /// VideoToolbox's scaler doing whatever of the two jobs is wanted.
+        func gpuScaler() -> String {
+            var options: [String] = []
+            if let scale {
+                options += ["w=\(scale.width)", "h=\(scale.height)"]
+            }
+            if toneMap {
+                options += ["color_matrix=bt709", "color_primaries=bt709", "color_transfer=bt709"]
+            }
+            return "scale_vt=" + options.joined(separator: ":")
+        }
+        /// Frames decoded on the CPU, sent to the GPU for tone mapping.
+        func uploadedToGPU() -> String {
+            graph.inputOptions += ["-init_hw_device", "videotoolbox=vt", "-filter_hw_device", "vt"]
+            return "format=\(memoryFormat),hwupload,\(gpuScaler())"
+        }
 
         guard let subtitleIndex = plan.burnInSubtitleStreamIndex else {
             // No burn-in: nothing needs the frames in memory.
             if onGPU {
                 graph.inputOptions = ["-hwaccel", "videotoolbox"]
-                if scale == nil || gpuScale {
+                if (scale == nil && !toneMap) || hasGPUScaler {
                     graph.inputOptions += ["-hwaccel_output_format", "videotoolbox_vld"]
                 }
-            }
-            if let scale {
-                graph.simpleFilter = gpuScale
-                    ? "scale_vt=w=\(scale.width):h=\(scale.height)"
-                    : "scale=\(scale.width):\(scale.height)"
+                if scale != nil || toneMap {
+                    graph.simpleFilter = hasGPUScaler ? gpuScaler() : scale.map { "scale=\($0.width):\($0.height)" }
+                }
+            } else if toneMap {
+                graph.simpleFilter = uploadedToGPU()
+            } else if let scale {
+                graph.simpleFilter = "scale=\(scale.width):\(scale.height)"
             }
             return graph
         }
 
         // Burn-in: the subtitle picture is drawn on the CPU (ffmpeg has no
         // GPU overlay here), so frames come down once, after any GPU scaling
-        // has already made them as small as they will be.
+        // and tone mapping has already made them what they will be.
         var base = "[0:\(plan.videoStreamIndex)]"
         var steps: [String] = []
         if onGPU {
             graph.inputOptions = ["-hwaccel", "videotoolbox"]
-            if let scale, gpuScale {
+            if scale != nil || toneMap, hasGPUScaler {
                 graph.inputOptions += ["-hwaccel_output_format", "videotoolbox_vld"]
-                let downloaded = tenBitSource ? "p010le" : "nv12"
-                steps.append("\(base)scale_vt=w=\(scale.width):h=\(scale.height),hwdownload,format=\(downloaded)[base]")
+                steps.append("\(base)\(gpuScaler()),hwdownload,format=\(memoryFormat)[base]")
                 base = "[base]"
             } else if let scale {
                 steps.append("\(base)scale=\(scale.width):\(scale.height)[base]")
                 base = "[base]"
             }
+        } else if toneMap {
+            steps.append("\(base)\(uploadedToGPU()),hwdownload,format=\(memoryFormat)[base]")
+            base = "[base]"
         } else if let scale {
             steps.append("\(base)scale=\(scale.width):\(scale.height)[base]")
             base = "[base]"

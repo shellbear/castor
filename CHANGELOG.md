@@ -21,6 +21,11 @@ release notes, so every release needs a `## [X.Y.Z] - YYYY-MM-DD` heading here.
 - **Change audio language instantly over AirPlay.** Every audio track is now
   sent alongside the video, so switching no longer restarts it. Chromecast
   still restarts at the same position.
+- **HDR films on devices without HDR.** When an HDR film (HDR10 or HLG) has
+  to become H.264 for a device that cannot take HEVC, its brightness and
+  colours are now converted for an ordinary screen. Before, they were sent
+  as they were and looked grey and washed out. The conversion runs on the
+  GPU and costs no measurable time.
 - **AV1 on every Mac.** Castor's ffmpeg now includes the dav1d decoder, so AV1
   files convert on Macs without an AV1 chip (before the M3). Macs with one
   keep using it.

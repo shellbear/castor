@@ -55,6 +55,10 @@ public struct PlayPlan: Sendable, Equatable {
     public var scaledSize: Size?
     /// A bitmap subtitle track (PGS, VobSub) to draw into the picture.
     public var burnInSubtitleStreamIndex: Int?
+    /// The source is HDR and the output is not: convert brightness and
+    /// colour for an ordinary screen instead of sending HDR values that
+    /// would look grey and flat on it.
+    public var toneMapsToSDR: Bool
     /// Every audio track as a separate stream; empty when the one chosen
     /// track travels inside the video stream. `audioStreamIndex` is then the
     /// track that plays first.
@@ -68,7 +72,8 @@ public struct PlayPlan: Sendable, Equatable {
         audioStreamIndex: Int?,
         scaledSize: Size? = nil,
         burnInSubtitleStreamIndex: Int? = nil,
-        audioRenditions: [AudioRendition] = []
+        audioRenditions: [AudioRendition] = [],
+        toneMapsToSDR: Bool = false
     ) {
         self.video = video
         self.audio = audio
@@ -78,6 +83,7 @@ public struct PlayPlan: Sendable, Equatable {
         self.scaledSize = scaledSize
         self.burnInSubtitleStreamIndex = burnInSubtitleStreamIndex
         self.audioRenditions = audioRenditions
+        self.toneMapsToSDR = toneMapsToSDR
     }
 
     /// Original bytes served untouched — bit-exact quality, zero CPU.
@@ -100,6 +106,9 @@ public struct PlayPlan: Sendable, Equatable {
         }
         if let scaledSize {
             parts.append("scaled to \(scaledSize.width)x\(scaledSize.height)")
+        }
+        if toneMapsToSDR {
+            parts.append("HDR → SDR")
         }
         if burnInSubtitleStreamIndex != nil {
             parts.append("subtitles burned in")

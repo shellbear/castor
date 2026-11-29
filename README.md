@@ -62,7 +62,8 @@ your Homebrew prefix (or `/usr/local`).
   *direct play* (serve original bytes) → *remux* (repackage, no re-encode) →
   *transcode* (last resort). A transcode keeps what the device can show:
   10-bit HEVC for devices that decode it, so bit depth and HDR survive;
-  H.264 scaled to 1080p for those that don't
+  H.264 scaled to 1080p for those that don't, with HDR tone-mapped to SDR
+  on the GPU so colours stay right instead of going grey
 - ⚡ **Fast and light** — remuxing runs at hundreds of times realtime; a full
   movie is ready to seek in seconds. Transcodes decode, scale and encode on
   the GPU without frames ever visiting main memory
@@ -259,8 +260,6 @@ Before 1.0:
 
 Later:
 
-- HDR → SDR tone mapping for devices without HEVC (today HDR reaches
-  HEVC-capable devices intact and is not converted for the others)
 - DLNA/UPnP for Smart TVs without Cast or AirPlay
 - Screen mirroring
 - Styled-ASS fidelity
