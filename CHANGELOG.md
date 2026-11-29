@@ -32,6 +32,9 @@ release notes, so every release needs a `## [X.Y.Z] - YYYY-MM-DD` heading here.
 
 ### Changed
 
+- Castor's own behaviour (playlist, what comes back at launch, remembered
+  tracks, resuming) now has automated tests, run on every change alongside
+  the engine's.
 - Continue Watching for a video last played over AirPlay now loads it, ready
   for the Apple TV to be picked.
 - Opening several videos at once selects the first of them, whatever was

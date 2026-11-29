@@ -28,6 +28,12 @@ jobs:
             CODE_SIGNING_ALLOWED=NO build
       - name: Engine tests
         run: swift test --package-path Packages/CastorEngine
+      # AppState driven like the menu drives it, without launching the app.
+      - name: App tests
+        run: |
+          xcodebuild -project Castor.xcodeproj -scheme Castor \
+            -configuration Debug -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO test
 
   # What a release ships: the universal app carrying Castor's own ffmpeg,
   # cut into per-architecture archives. Kept apart because building ffmpeg

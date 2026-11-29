@@ -14,8 +14,11 @@ build: project
 	xcodebuild -project Castor.xcodeproj -scheme Castor -configuration Debug \
 		-derivedDataPath $(BUILD_DIR) build
 
-test:
+# The engine's tests, then the app's (AppState, without launching the app).
+test: project
 	swift test --package-path Packages/CastorEngine
+	xcodebuild -project Castor.xcodeproj -scheme Castor -configuration Debug \
+		-derivedDataPath $(BUILD_DIR) -quiet test
 
 run: build
 	open $(APP)

@@ -28,7 +28,9 @@ targets:
     dependencies:
       - package: CastorEngine
         product: CastorEngine
-    scheme: {}
+    scheme:
+      testTargets:
+        - CastorTests
     info:
       path: App/Info.plist
       properties:
@@ -63,3 +65,23 @@ targets:
           - CFBundleURLName: com.shellbear.castor.url
             CFBundleURLSchemes:
               - castor
+
+  # AppState and what hangs off it, compiled straight into the test bundle:
+  # the tests run without launching the app.
+  CastorTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: App
+        excludes:
+          - CastorApp.swift
+          - Assets.xcassets
+          - Info.plist
+      - AppTests
+    dependencies:
+      - package: CastorEngine
+        product: CastorEngine
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: com.shellbear.CastorTests

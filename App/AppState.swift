@@ -40,7 +40,8 @@ final class AppState {
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.shellbear.Castor", category: "app")
 
     let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-    let airplay = AirPlayController()
+    /// Made when first needed: it owns an AVPlayer, which is not free.
+    @ObservationIgnored private(set) lazy var airplay = AirPlayController()
 
     private(set) var devices: [CastDevice] = []
     private(set) var selectedFile: URL? {
@@ -107,8 +108,8 @@ final class AppState {
     }
 
     private let server = StreamServer()
-    private let history = HistoryStore()
-    private let sessionStore = SessionStore()
+    private let history: HistoryStore
+    private let sessionStore: SessionStore
     /// False until the saved session is back, so launching never overwrites
     /// it with an empty one.
     private var sessionRestored = false
@@ -145,7 +146,23 @@ final class AppState {
     /// The folder the playing session's subtitles are served from.
     private var activeSubtitleDirectory: URL?
 
-    init() {
+    /// - Parameters:
+    ///   - history, sessionStore: where things are remembered; tests pass
+    ///     their own.
+    ///   - isTheApp: false for an instance made by a test, which must not
+    ///     search the network, claim the media keys or touch the login item.
+    init(
+        history: HistoryStore = HistoryStore(),
+        sessionStore: SessionStore = SessionStore(),
+        isTheApp: Bool = true
+    ) {
+        self.history = history
+        self.sessionStore = sessionStore
+        Task {
+            await refreshHistory()
+            await restoreSession()
+        }
+        guard isTheApp else { return }
         let swept = TemporaryFiles.sweepStale()
         if swept > 0 {
             Self.log.info("Removed \(swept) leftover folder(s) from an earlier run")
@@ -155,10 +172,6 @@ final class AppState {
                 self?.devices = list
                 self?.resolvePendingCast()
             }
-        }
-        Task {
-            await refreshHistory()
-            await restoreSession()
         }
         LoginItem.restoreIfNeeded()
         nowPlaying.install(.init(
@@ -480,7 +493,16 @@ final class AppState {
 
     /// Puts back the playlist and selection of the last run and, when asked
     /// to, the video that was playing.
+    /// Returns once everything queued for the saved session is on disk.
+    func flushSavedSession() async {
+        await sessionSaveTask?.value
+    }
+
+    /// True once the last session has been put back (or found empty).
+    private(set) var hasRestoredSession = false
+
     private func restoreSession() async {
+        defer { hasRestoredSession = true }
         let saved = await sessionStore.load().keepingFiles { FileManager.default.fileExists(atPath: $0) }
         // Videos opened while this loaded come after what was already there.
         let openedAtLaunch = playlist.items.map(\.url)
