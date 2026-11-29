@@ -31,10 +31,11 @@ jobs:
         run: |
           version="$(sed -n 's/^ *MARKETING_VERSION: *//p' project.yml | tr -d '" ')"
           test "v$version" = "$GITHUB_REF_NAME"
-      # Homebrew's ffmpeg only makes the test clips; nasm assembles the Intel
-      # half of the ffmpeg that ships.
+      # Homebrew's ffmpeg only makes the test clips. The rest builds the
+      # ffmpeg that ships: nasm assembles its Intel half, meson and ninja
+      # build the AV1 decoder inside it.
       - name: Install build tools
-        run: brew install xcodegen ffmpeg nasm
+        run: brew install xcodegen ffmpeg nasm meson ninja pkgconf
       - name: Engine tests
         run: swift test --package-path Packages/CastorEngine
       # Built from source here, never restored from a cache: this job can
