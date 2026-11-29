@@ -22,6 +22,7 @@ public final class AirPlayController {
     private var autoplayWhenExternal = false
     private var didEnd = false
     private var wantedSubtitleName: String?
+    private var wantedAudioName: String?
 
     public init() {
         player.allowsExternalPlayback = true
@@ -35,11 +36,15 @@ public final class AirPlayController {
         }
     }
 
-    /// - Parameter subtitleName: the subtitle rendition to show, by the name
-    ///   it has in the stream; nil for none.
-    public func load(url: URL, startTime: Double = 0, subtitleName: String? = nil) {
+    /// - Parameters:
+    ///   - subtitleName: the subtitle rendition to show, by the name it has
+    ///     in the stream; nil for none.
+    ///   - audioName: the audio rendition to play, by its name in the stream;
+    ///     nil leaves the stream's default.
+    public func load(url: URL, startTime: Double = 0, subtitleName: String? = nil, audioName: String? = nil) {
         let item = AVPlayerItem(url: url)
         wantedSubtitleName = subtitleName
+        wantedAudioName = audioName
         didEnd = false
         removeEndObserver()
         endObserver = NotificationCenter.default.addObserver(
@@ -56,6 +61,7 @@ public final class AirPlayController {
             player.seek(to: CMTime(seconds: startTime, preferredTimescale: 600))
         }
         applySubtitleSelection(to: item)
+        applyAudioSelection(to: item)
         // Wait for the user to pick a route; start on the TV, not the Mac.
         autoplayWhenExternal = true
         if player.isExternalPlaybackActive {
@@ -84,6 +90,37 @@ public final class AirPlayController {
             }
             item.select(option, in: group)
         }
+    }
+
+    /// Switches to the named audio rendition of the current stream. The
+    /// video keeps playing; only the sound changes.
+    public func selectAudio(named name: String) {
+        wantedAudioName = name
+        if let item = player.currentItem {
+            applyAudioSelection(to: item)
+        }
+    }
+
+    private func applyAudioSelection(to item: AVPlayerItem) {
+        guard wantedAudioName != nil else { return }
+        Task { [weak self] in
+            guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible) else { return }
+            guard let self, self.player.currentItem === item,
+                  let option = group.options.first(where: { Self.streamName(of: $0) == self.wantedAudioName })
+            else { return }
+            item.select(option, in: group)
+        }
+    }
+
+    /// The name a rendition has in the stream. For audio AVFoundation's
+    /// `displayName` is the language ("French"), not the stream's own name,
+    /// which it keeps as the option's title.
+    nonisolated static func streamName(of option: AVMediaSelectionOption) -> String {
+        let titles = AVMetadataItem.metadataItems(
+            from: option.commonMetadata,
+            filteredByIdentifier: .commonIdentifierTitle
+        )
+        return titles.first?.stringValue ?? option.displayName
     }
 
     public func pause() {

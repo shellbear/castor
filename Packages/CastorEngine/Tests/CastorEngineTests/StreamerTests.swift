@@ -190,6 +190,14 @@ import Testing
         #expect(joined.contains("-start_number 100"))
         #expect(joined.contains("-c:a aac"))
     }
+
+    @Test func av1StartsOnTheCPUOnlyWithoutAnAV1Chip() {
+        #expect(FFmpegArgs.Pipeline.initial(forCodec: "av1", hardwareAV1: true) == .hardware)
+        #expect(FFmpegArgs.Pipeline.initial(forCodec: "av1", hardwareAV1: false) == .software)
+        // Everything else tries the GPU first whatever the Mac.
+        #expect(FFmpegArgs.Pipeline.initial(forCodec: "hevc", hardwareAV1: false) == .hardware)
+        #expect(FFmpegArgs.Pipeline.initial(forCodec: nil, hardwareAV1: false) == .hardware)
+    }
 }
 
 // MARK: - Integration (requires ffmpeg)

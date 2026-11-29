@@ -19,6 +19,13 @@ import Testing
         ])) != nil
     }
 
+    /// Whether the ffmpeg that makes test clips can make AV1 ones.
+    static func canMakeAV1() async -> Bool {
+        guard await videoToolboxWorks(), let generator else { return false }
+        let encoders = (try? await Subprocess.run(generator.ffmpeg, arguments: ["-hide_banner", "-encoders"])) ?? Data()
+        return String(decoding: encoders, as: UTF8.self).contains(" libsvtav1 ")
+    }
+
     private static func makeFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("castor-transcodetest-\(UUID().uuidString)", isDirectory: true)
@@ -163,6 +170,51 @@ import Testing
         let burned = try await luma(burnIn: track.index)
         #expect(plain < 60, "the picture itself is dark there")
         #expect(burned > 200, "the white subtitle box is drawn there")
+    }
+
+    @Test(.enabled { await canMakeAV1() }, .timeLimit(.minutes(2)))
+    func av1IsConvertedWithOrWithoutAnAV1Chip() async throws {
+        let tools = try #require(Self.tools)
+        let generator = try #require(Self.generator)
+        let folder = try Self.makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let clip = folder.appendingPathComponent("av1.mkv")
+        try await Subprocess.run(generator.ffmpeg, arguments: [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=duration=8:size=1280x720:rate=24",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=8",
+            "-c:v", "libsvtav1", "-preset", "12", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", clip.path,
+        ])
+        let media = try await MediaProber(tools: tools).probe(clip)
+        #expect(media.video.first?.codec == "av1")
+
+        // No receiver here takes AV1, so it is always re-encoded.
+        let plan = try Planner.plan(media: media, device: .chromecast(model: "Chromecast"))
+        #expect(plan.video == .encodeH264)
+
+        // As this Mac would do it: on the GPU where there is an AV1 chip.
+        let automatic = try HLSSession(media: media, plan: plan, tools: tools)
+        let automaticOutput = try await Self.firstSegment(of: automatic, into: folder)
+        let automaticResult = try await MediaProber(tools: tools).probe(automaticOutput)
+        await automatic.stop()
+        #expect(automaticResult.video.first?.codec == "h264")
+        #expect(automaticResult.video.first?.width == 1280)
+
+        // As a Mac without one must: decoded on the CPU by dav1d. This is
+        // the path that needs the decoder Castor's own ffmpeg carries.
+        let software = try HLSSession(media: media, plan: plan, tools: tools)
+        await software.usePipeline(.software)
+        let softwareOutput = try await Self.firstSegment(of: software, into: folder)
+        let softwareResult = try await MediaProber(tools: tools).probe(softwareOutput)
+        await software.stop()
+        #expect(softwareResult.video.first?.codec == "h264")
+        // A real picture, not a grey frame from a decoder that gave up:
+        // testsrc2's top-left is bright, well away from mid-grey.
+        let decoded = try await Self.meanLuma(of: softwareOutput, at: 1, crop: "64:64:600:300")
+        let reference = try await Self.meanLuma(of: clip, at: 1, crop: "64:64:600:300")
+        #expect(abs(decoded - reference) < 12)
     }
 }
 

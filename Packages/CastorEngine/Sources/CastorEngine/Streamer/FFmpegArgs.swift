@@ -13,6 +13,16 @@ enum FFmpegArgs {
         /// Decoding and filtering on the CPU, for sources VideoToolbox cannot
         /// decode. Encoding still uses VideoToolbox.
         case software
+
+        /// Where a transcode of this codec starts. Nearly everything starts
+        /// on the GPU and only falls back if that fails; AV1 on a Mac without
+        /// an AV1 chip is known to fail, so it skips the attempt.
+        static func initial(
+            forCodec codec: String?,
+            hardwareAV1: Bool = HardwareDecoding.supportsAV1
+        ) -> Pipeline {
+            codec == "av1" && !hardwareAV1 ? .software : .hardware
+        }
     }
 
     /// Arguments for producing fMP4 HLS from `media` according to `plan`,
@@ -50,7 +60,10 @@ enum FFmpegArgs {
                 args += ["-vf", filter]
             }
         }
-        if let audioIndex = plan.audioStreamIndex {
+        // One audio track rides with the video unless every track gets a
+        // stream of its own (see below).
+        let separateAudio = !plan.audioRenditions.isEmpty
+        if !separateAudio, let audioIndex = plan.audioStreamIndex {
             args += ["-map", "0:\(audioIndex)"]
         }
 
@@ -84,34 +97,65 @@ enum FFmpegArgs {
             ] + keyframes
         }
 
-        switch plan.audio {
-        case .copy:
-            args += ["-c:a", "copy"]
-        case .encodeAAC:
-            let channels = media.audio.first { $0.index == plan.audioStreamIndex }?.channels ?? 2
-            args += [
-                "-c:a", capabilities.hasAudioToolboxAAC ? "aac_at" : "aac",
-                // Enough for transparent stereo; surround gets its share.
-                "-b:a", channels <= 2 ? "192k" : channels <= 6 ? "384k" : "512k",
+        func audioCodec(_ action: PlayPlan.AudioAction, streamIndex: Int?) -> [String] {
+            switch action {
+            case .copy:
+                // After a seek ffmpeg reads from the keyframe before the seek
+                // point, which can be seconds earlier. Decoded streams are
+                // trimmed to the seek point; copied ones are not unless told
+                // to, and that extra audio would play against later picture.
+                return ["-c:a", "copy"] + (startSegment > 0 ? ["-copypriorss", "0"] : [])
+            case .encodeAAC:
+                let channels = media.audio.first { $0.index == streamIndex }?.channels ?? 2
+                return [
+                    "-c:a", capabilities.hasAudioToolboxAAC ? "aac_at" : "aac",
+                    // Enough for transparent stereo; surround gets its share.
+                    "-b:a", channels <= 2 ? "192k" : channels <= 6 ? "384k" : "512k",
+                ]
+            }
+        }
+
+        /// The HLS muxer's side of one output: the video's (`audioStream`
+        /// nil) or one audio rendition's.
+        func output(audioStream: Int?) -> [String] {
+            var output: [String] = []
+            if startSegment > 0 {
+                output += ["-output_ts_offset", String(format: "%.3f", startTime)]
+            }
+            let playlist = audioStream.map(HLSPlaylist.audioPlaylistName) ?? "index.m3u8"
+            let segments = HLSPlaylist.filePrefix(audioStream: audioStream) + "seg%05d.m4s"
+            return output + [
+                "-f", "hls",
+                "-hls_time", String(Int(segmentDuration)),
+                "-hls_playlist_type", "vod",
+                "-hls_segment_type", "fmp4",
+                // Real timestamps in every segment, rather than each run
+                // counting from zero and noting its offset in an init section
+                // the player fetched long ago. A restart after a seek then
+                // lands on the same clock as everything already sent.
+                "-hls_segment_options", "movflags=+frag_discont",
+                // Segments appear atomically: written as .tmp, then renamed.
+                "-hls_flags", "temp_file",
+                "-hls_fmp4_init_filename", HLSPlaylist.initName(audioStream: audioStream),
+                "-start_number", String(startSegment),
+                "-hls_segment_filename", directory.appendingPathComponent(segments).path,
+                directory.appendingPathComponent(playlist).path,
             ]
         }
 
-        if startSegment > 0 {
-            args += ["-output_ts_offset", String(format: "%.3f", startTime)]
+        guard separateAudio else {
+            args += audioCodec(plan.audio, streamIndex: plan.audioStreamIndex)
+            return args + output(audioStream: nil)
         }
 
-        args += [
-            "-f", "hls",
-            "-hls_time", String(Int(segmentDuration)),
-            "-hls_playlist_type", "vod",
-            "-hls_segment_type", "fmp4",
-            // Segments appear atomically: written as .tmp, then renamed.
-            "-hls_flags", "temp_file",
-            "-hls_fmp4_init_filename", "init.mp4",
-            "-start_number", String(startSegment),
-            "-hls_segment_filename", directory.appendingPathComponent("seg%05d.m4s").path,
-            directory.appendingPathComponent("index.m3u8").path,
-        ]
+        // The video alone, then each audio track as its own set of segments
+        // from the same run, so they share one clock and one seek position.
+        args += output(audioStream: nil)
+        for rendition in plan.audioRenditions {
+            args += ["-map", "0:\(rendition.streamIndex)"]
+            args += audioCodec(rendition.action, streamIndex: rendition.streamIndex)
+            args += output(audioStream: rendition.streamIndex)
+        }
         return args
     }
 

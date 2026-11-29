@@ -23,6 +23,18 @@ public struct PlayPlan: Sendable, Equatable {
         case hls
     }
 
+    /// One audio track sent as its own stream beside the video, so the
+    /// player can change language without the video being reloaded.
+    public struct AudioRendition: Sendable, Equatable {
+        public var streamIndex: Int
+        public var action: AudioAction
+
+        public init(streamIndex: Int, action: AudioAction) {
+            self.streamIndex = streamIndex
+            self.action = action
+        }
+    }
+
     /// Picture size after scaling down for the device.
     public struct Size: Sendable, Equatable {
         public var width: Int
@@ -43,6 +55,10 @@ public struct PlayPlan: Sendable, Equatable {
     public var scaledSize: Size?
     /// A bitmap subtitle track (PGS, VobSub) to draw into the picture.
     public var burnInSubtitleStreamIndex: Int?
+    /// Every audio track as a separate stream; empty when the one chosen
+    /// track travels inside the video stream. `audioStreamIndex` is then the
+    /// track that plays first.
+    public var audioRenditions: [AudioRendition]
 
     public init(
         video: VideoAction,
@@ -51,7 +67,8 @@ public struct PlayPlan: Sendable, Equatable {
         videoStreamIndex: Int,
         audioStreamIndex: Int?,
         scaledSize: Size? = nil,
-        burnInSubtitleStreamIndex: Int? = nil
+        burnInSubtitleStreamIndex: Int? = nil,
+        audioRenditions: [AudioRendition] = []
     ) {
         self.video = video
         self.audio = audio
@@ -60,6 +77,7 @@ public struct PlayPlan: Sendable, Equatable {
         self.audioStreamIndex = audioStreamIndex
         self.scaledSize = scaledSize
         self.burnInSubtitleStreamIndex = burnInSubtitleStreamIndex
+        self.audioRenditions = audioRenditions
     }
 
     /// Original bytes served untouched — bit-exact quality, zero CPU.
@@ -87,6 +105,9 @@ public struct PlayPlan: Sendable, Equatable {
             parts.append("subtitles burned in")
         }
         parts.append(audio == .copy ? "audio copy" : "audio → AAC")
+        if !audioRenditions.isEmpty {
+            parts.append("\(audioRenditions.count) switchable audio tracks")
+        }
         parts.append(delivery == .directFile ? "original file" : "HLS")
         return parts.joined(separator: ", ")
     }

@@ -14,17 +14,22 @@ public enum Planner {
         public var forceHLS: Bool
         /// A bitmap subtitle track to draw into the picture.
         public var burnInSubtitleStreamIndex: Int?
+        /// Send each audio track as its own stream when there are several,
+        /// for players that can switch between them (AirPlay).
+        public var separateAudioTracks: Bool
 
         public init(
             forceTranscode: Bool = false,
             preferredAudioStreamIndex: Int? = nil,
             forceHLS: Bool = false,
-            burnInSubtitleStreamIndex: Int? = nil
+            burnInSubtitleStreamIndex: Int? = nil,
+            separateAudioTracks: Bool = false
         ) {
             self.forceTranscode = forceTranscode
             self.preferredAudioStreamIndex = preferredAudioStreamIndex
             self.forceHLS = forceHLS
             self.burnInSubtitleStreamIndex = burnInSubtitleStreamIndex
+            self.separateAudioTracks = separateAudioTracks
         }
     }
 
@@ -75,8 +80,15 @@ public enum Planner {
         // file's own default audio track, so any other choice has to be
         // repackaged with just that track.
         let usesDefaultAudio = audio?.index == selectAudio(from: media, preferred: nil)?.index
+        // Separate audio streams only exist in HLS, and are only worth it
+        // when there is something to switch to.
+        let renditions: [PlayPlan.AudioRendition] = options.separateAudioTracks && media.audio.count > 1
+            ? media.audio.map {
+                .init(streamIndex: $0.index, action: device.audioCodecs.contains($0.codec) ? .copy : .encodeAAC)
+            }
+            : []
         let delivery: PlayPlan.Delivery =
-            (videoAction == .copy && audioAction == .copy && usesDefaultAudio
+            (videoAction == .copy && audioAction == .copy && usesDefaultAudio && renditions.isEmpty
                 && !options.forceHLS && media.isMP4Family && device.supportsDirectFile)
             ? .directFile : .hls
 
@@ -87,7 +99,8 @@ public enum Planner {
             videoStreamIndex: video.index,
             audioStreamIndex: audio?.index,
             scaledSize: scaledSize,
-            burnInSubtitleStreamIndex: burnIn
+            burnInSubtitleStreamIndex: burnIn,
+            audioRenditions: renditions
         )
     }
 
