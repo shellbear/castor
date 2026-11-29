@@ -29,33 +29,44 @@ final class NowPlayingBridge {
     private var published: State?
     private var publishedAt = Date.distantPast
 
+    /// What a command carries, copied out of its event so it can cross to
+    /// the main actor.
+    private struct Payload: Sendable {
+        var interval: Double?
+        var position: Double?
+    }
+
     func install(_ handlers: Handlers) {
         self.handlers = handlers
         let center = MPRemoteCommandCenter.shared()
-        func on(_ command: MPRemoteCommand, _ action: @escaping @MainActor (MPRemoteCommandEvent) -> Void) {
-            command.addTarget { [weak self] event in
-                guard self?.published != nil else { return .noActionableNowPlayingItem }
-                MainActor.assumeIsolated { action(event) }
+        // The system does not promise which thread it calls these on, so the
+        // handler itself touches nothing of ours and hops to the main actor.
+        func on(_ command: MPRemoteCommand, _ action: @escaping @MainActor (NowPlayingBridge, Payload) -> Void) {
+            command.addTarget { @Sendable [weak self] event in
+                let payload = Payload(
+                    interval: (event as? MPSkipIntervalCommandEvent)?.interval,
+                    position: (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
+                )
+                Task { @MainActor in
+                    guard let self, self.published != nil else { return }
+                    action(self, payload)
+                }
                 return .success
             }
         }
-        on(center.playCommand) { [weak self] _ in self?.handlers?.setPlaying(true) }
-        on(center.pauseCommand) { [weak self] _ in self?.handlers?.setPlaying(false) }
-        on(center.togglePlayPauseCommand) { [weak self] _ in self?.handlers?.toggle() }
-        on(center.stopCommand) { [weak self] _ in self?.handlers?.stop() }
-        on(center.nextTrackCommand) { [weak self] _ in self?.handlers?.next() }
-        on(center.previousTrackCommand) { [weak self] _ in self?.handlers?.previous() }
+        on(center.playCommand) { bridge, _ in bridge.handlers?.setPlaying(true) }
+        on(center.pauseCommand) { bridge, _ in bridge.handlers?.setPlaying(false) }
+        on(center.togglePlayPauseCommand) { bridge, _ in bridge.handlers?.toggle() }
+        on(center.stopCommand) { bridge, _ in bridge.handlers?.stop() }
+        on(center.nextTrackCommand) { bridge, _ in bridge.handlers?.next() }
+        on(center.previousTrackCommand) { bridge, _ in bridge.handlers?.previous() }
         center.skipForwardCommand.preferredIntervals = [30]
-        on(center.skipForwardCommand) { [weak self] event in
-            self?.handlers?.skip((event as? MPSkipIntervalCommandEvent)?.interval ?? 30)
-        }
+        on(center.skipForwardCommand) { bridge, payload in bridge.handlers?.skip(payload.interval ?? 30) }
         center.skipBackwardCommand.preferredIntervals = [10]
-        on(center.skipBackwardCommand) { [weak self] event in
-            self?.handlers?.skip(-((event as? MPSkipIntervalCommandEvent)?.interval ?? 10))
-        }
-        on(center.changePlaybackPositionCommand) { [weak self] event in
-            if let position = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime {
-                self?.handlers?.seek(position)
+        on(center.skipBackwardCommand) { bridge, payload in bridge.handlers?.skip(-(payload.interval ?? 10)) }
+        on(center.changePlaybackPositionCommand) { bridge, payload in
+            if let position = payload.position {
+                bridge.handlers?.seek(position)
             }
         }
         setCommandsEnabled(false, state: nil)

@@ -218,8 +218,9 @@ frameworks.
 `MARKETING_VERSION` in `project.yml` is the single source of truth for the
 version, and `CHANGELOG.md` for the release notes. To release: bump the
 version, rename `[Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, commit, then run
-`make release`. It tags and pushes, waits for the Release workflow to publish
-the universal and per-arch archives, then points the Homebrew tap
+`make release`. It pushes main and waits for CI to pass there, then tags,
+waits for the Release workflow to publish the universal and per-arch
+archives, and points the Homebrew tap
 (`shellbear/tap/castor`) at them. CI cannot push to the tap, so that last step
 runs with your own git credentials; `./scripts/update-tap.sh --dry-run` shows
 the formula change first.

@@ -49,8 +49,9 @@ uninstall:
 	rm -f "$(BINDIR)/castor"
 	rm -rf "$(BINDIR)/Castor.app"
 
-# Tag + push the version in project.yml, wait for CI to publish the GitHub
-# release, then update the Homebrew tap. Bump the version and CHANGELOG first.
+# Push main and wait for CI, tag the version in project.yml, wait for CI to
+# publish the GitHub release, then update the Homebrew tap. Bump the version
+# and CHANGELOG first.
 release:
 	./scripts/release.sh
 
