@@ -423,11 +423,16 @@ final class AppState {
         switch command {
         case .cast(let file, let device):
             Self.log.info("Command: cast (device given: \(device != nil))")
-            guard FileManager.default.fileExists(atPath: file.path) else {
-                errorMessage = "File not found: \(file.lastPathComponent)"
+            // A folder stands for the videos inside it.
+            let videos = VideoFiles.expand([file])
+            guard let first = videos.first else {
+                errorMessage = FileManager.default.fileExists(atPath: file.path)
+                    ? "No videos in \(file.lastPathComponent)."
+                    : "File not found: \(file.lastPathComponent)"
                 return
             }
-            selectFile(file)
+            add(videos)
+            selectFile(first)
             if let device {
                 cast(toDeviceNamed: device, reportsFailure: true)
             }
