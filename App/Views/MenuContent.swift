@@ -20,6 +20,7 @@ struct MenuContent: View {
             }
 
             fileSection
+            audioSection
             subtitleSection
             Divider()
             deviceSection
@@ -46,6 +47,11 @@ struct MenuContent: View {
         }
         .padding(12)
         .frame(width: 320)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let file = urls.first(where: \.isFileURL) else { return false }
+            appState.selectFile(file)
+            return true
+        }
     }
 
     private var continueWatchingSection: some View {
@@ -73,34 +79,44 @@ struct MenuContent: View {
     }
 
     @ViewBuilder
+    private var audioSection: some View {
+        @Bindable var appState = appState
+        let tracks = appState.selectedMediaInfo?.audio ?? []
+        if tracks.count > 1 {
+            Picker(selection: $appState.selectedAudioIndex) {
+                ForEach(tracks, id: \.index) { track in
+                    Text(track.displayLabel()).tag(Int?.some(track.index))
+                }
+            } label: {
+                Label("Audio", systemImage: "waveform")
+            }
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .disabled(appState.isConnecting)
+        }
+    }
+
+    @ViewBuilder
     private var subtitleSection: some View {
         @Bindable var appState = appState
-        let textTracks = (appState.selectedMediaInfo?.subtitles ?? []).filter(\.isTextBased)
-        if !textTracks.isEmpty {
-            Picker(selection: $appState.selectedSubtitleIndex) {
+        if !appState.subtitleOptions.isEmpty {
+            Picker(selection: $appState.selectedSubtitleID) {
                 Text("None").tag(Int?.none)
-                ForEach(textTracks, id: \.index) { track in
-                    Text(subtitleLabel(track)).tag(Int?.some(track.index))
+                ForEach(appState.subtitleOptions) { option in
+                    Text(option.label).tag(Int?.some(option.id))
                 }
             } label: {
                 Label("Subtitles", systemImage: "captions.bubble")
             }
             .pickerStyle(.menu)
             .controlSize(.small)
+            .disabled(appState.isConnecting)
+            if appState.playback != nil, appState.playback?.canSwitchSubtitles == false {
+                Text("Subtitles are not sent over AirPlay yet.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
-    }
-
-    private func subtitleLabel(_ track: SubtitleStream) -> String {
-        var parts: [String] = []
-        if let title = track.title {
-            parts.append(title)
-        } else if let language = track.language {
-            parts.append(language.uppercased())
-        } else {
-            parts.append("Track \(track.index)")
-        }
-        if track.isForced && track.title == nil { parts.append("(forced)") }
-        return parts.joined(separator: " ")
     }
 
     private var settingsSection: some View {
@@ -115,7 +131,7 @@ struct MenuContent: View {
             Image(systemName: "play.tv")
             Text("Castor").font(.headline)
             Spacer()
-            Text(appState.engineVersion)
+            Text(appState.appVersion)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -204,7 +220,7 @@ struct MenuContent: View {
             if appState.isConnecting {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text("Connecting…").font(.caption)
+                    Text(appState.connectingStatus).font(.caption)
                 }
             }
         }
@@ -254,12 +270,29 @@ struct NowPlayingView: View {
 
                 HStack(spacing: 16) {
                     Button {
+                        appState.skip(by: -10)
+                    } label: {
+                        Image(systemName: "gobackward.10")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Back 10 seconds")
+
+                    Button {
                         appState.togglePlayPause()
                     } label: {
                         Image(systemName: playback.state == .playing ? "pause.fill" : "play.fill")
                             .font(.title3)
                     }
                     .buttonStyle(.plain)
+                    .help(playback.state == .playing ? "Pause" : "Play")
+
+                    Button {
+                        appState.skip(by: 30)
+                    } label: {
+                        Image(systemName: "goforward.30")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Forward 30 seconds")
 
                     Button {
                         appState.stopPlayback()
@@ -267,12 +300,36 @@ struct NowPlayingView: View {
                         Image(systemName: "stop.fill")
                     }
                     .buttonStyle(.plain)
+                    .help("Stop")
 
                     Spacer()
 
                     if playback.state == .buffering {
                         ProgressView().controlSize(.small)
                     }
+                }
+
+                if let volume = playback.volume {
+                    HStack(spacing: 6) {
+                        Image(systemName: "speaker.fill")
+                        Slider(
+                            value: Binding(
+                                get: { volume },
+                                set: { appState.playback?.volume = $0 }
+                            ),
+                            in: 0...1
+                        ) { editing in
+                            appState.playback?.isAdjustingVolume = editing
+                            if !editing, let level = appState.playback?.volume {
+                                appState.setVolume(level)
+                            }
+                        }
+                        .controlSize(.small)
+                        .accessibilityLabel("Volume")
+                        Image(systemName: "speaker.wave.3.fill")
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 }
             }
         }

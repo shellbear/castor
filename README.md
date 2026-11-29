@@ -69,10 +69,14 @@ your Homebrew prefix (or `/usr/local`).
 - 🔍 **Full seeking, even mid-transcode** — a predicted VOD playlist plus
   keyframe-aligned encoder restarts means the seek bar always spans the whole
   film
-- 💬 **Subtitles** — embedded text tracks (SRT/ASS) converted to WebVTT and
-  side-loaded; forced tracks enabled automatically to match the audio language
+- 💬 **Subtitles** — embedded text tracks (SRT/ASS) and subtitle files next to
+  the video, converted to WebVTT and side-loaded; switch them while watching.
+  Forced tracks are enabled automatically to match the audio language
+- 🔊 **Audio tracks** — pick the language; only that track is sent
 - ⏯️ **Resumable** — progress is saved continuously; quit mid-movie and pick
   up where you left off, on any device
+- 😴 **Stays out of the way** — keeps the Mac awake only while a video plays,
+  and cleans up after itself when the film ends or you quit
 - 🔗 **Scriptable** — a `castor` command and a `castor://` URL scheme (`cast`,
   `toggle`, `stop`, `resume-last`) for Raycast, Shortcuts, or shell scripts
 
@@ -119,7 +123,7 @@ The `castor` command opens the app and forwards commands to it:
 ```bash
 castor                                         # open Castor in the menu bar
 castor cast ~/Movies/film.mkv                  # pick a video
-castor cast film.mkv --device "Living Room TV" # ...and start casting to a device Castor has already found
+castor cast film.mkv --device "Living Room TV" # ...and cast it there once the device is found
 castor toggle                                  # play or pause
 castor stop
 castor resume-last                             # resume the last unfinished video
@@ -127,7 +131,14 @@ castor resume-last                             # resume the last unfinished vide
 
 The same commands exist as URLs (`castor://toggle`,
 `castor://cast?path=/path/to/film.mkv&device=Living%20Room%20TV`) for
-Shortcuts and Raycast.
+Shortcuts and Raycast. Videos can also be opened with Castor from Finder
+(Open With) or dropped on its menu.
+
+If something misbehaves, Castor's activity log helps:
+
+```bash
+log show --last 10m --info --predicate 'subsystem == "com.shellbear.Castor"'
+```
 
 ## Building
 
@@ -182,13 +193,21 @@ the formula change first.
 
 ## Roadmap
 
+Before 1.0:
+
+- Subtitles over AirPlay (today they reach Chromecast only)
+- Bitmap subtitle burn-in (PGS/VobSub), the usual Blu-ray subtitle format
+- Launch at login, and media keys that control the TV
+- Notarized builds with bundled LGPL ffmpeg: no Homebrew dependency, no
+  quarantine step
+
+Later:
+
 - DLNA/UPnP for Smart TVs without Cast or AirPlay
-- Bitmap subtitle burn-in (PGS/VobSub) and styled-ASS fidelity
-- Bundled LGPL ffmpeg binaries (no Homebrew dependency)
-- HDR passthrough & tone mapping
+- HDR passthrough & tone mapping, styled-ASS fidelity
 - Multi-audio HLS renditions (switch language without restarting)
 - Raycast extension on top of the `castor://` scheme
-- Sparkle auto-updates, notarized DMG releases
+- Sparkle auto-updates
 
 ## Why "Castor"?
 

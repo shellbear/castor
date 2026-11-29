@@ -2,6 +2,7 @@ import AppKit
 import CastorEngine
 import Foundation
 import Observation
+import OSLog
 import UniformTypeIdentifiers
 
 @MainActor
@@ -14,25 +15,57 @@ final class AppState {
         var position: Double = 0
         var duration: Double?
         var isScrubbing = false
+        /// 0…1 when the device reports a volume Castor can set (Chromecast).
+        var volume: Double?
+        var isAdjustingVolume = false
+        /// Subtitles can be switched while this plays (Chromecast only).
+        var canSwitchSubtitles = false
     }
 
     private enum Backend {
-        case chromecast(CastClient)
+        case chromecast(CastClient, CastDevice)
         case airplay
     }
 
-    let engineVersion = Castor.version
+    /// A cast asked for by name before discovery has found that device.
+    private struct PendingCast {
+        var deviceName: String
+        var id = UUID()
+        /// Say so if the device never shows up (explicit commands do; a
+        /// resume that merely remembers its last device does not).
+        var reportsFailure: Bool
+    }
+
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.shellbear.Castor", category: "app")
+
+    let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     let airplay = AirPlayController()
 
     private(set) var devices: [CastDevice] = []
     private(set) var selectedFile: URL?
     private(set) var selectedMediaInfo: CastorEngine.MediaInfo?
+    private(set) var subtitleOptions: [SubtitleOption] = []
     private(set) var isConnecting = false
+    /// What the "connecting" wait is currently spent on.
+    private(set) var connectingStatus = "Connecting…"
     private(set) var continueWatching: [HistoryEntry] = []
-    var selectedSubtitleIndex: Int?
     var playback: Playback?
     var errorMessage: String?
     var ffmpegMissing = false
+
+    /// The subtitle to show, by `SubtitleOption.id`; nil for none.
+    var selectedSubtitleID: Int? {
+        didSet {
+            if selectedSubtitleID != oldValue { subtitleSelectionChanged() }
+        }
+    }
+
+    /// The audio track to play, by stream index.
+    var selectedAudioIndex: Int? {
+        didSet {
+            if selectedAudioIndex != oldValue { audioSelectionChanged() }
+        }
+    }
 
     var forceTranscode: Bool = UserDefaults.standard.bool(forKey: "forceTranscode") {
         didSet { UserDefaults.standard.set(forceTranscode, forKey: "forceTranscode") }
@@ -43,15 +76,32 @@ final class AppState {
     private var serverStarted = false
     private var discoveryTask: Task<Void, Never>?
     private var statusTask: Task<Void, Never>?
+    private var probeTask: Task<Void, Never>?
     private var backend: Backend?
     private var hlsSession: HLSSession?
     private var activeFile: URL?
+    private var activeAudioIndex: Int?
+    private var loadedSubtitleIDs: Set<Int> = []
     private var lastSavedPosition: Double = .infinity
+    private var pendingCast: PendingCast?
+    private var sleepActivity: (any NSObjectProtocol)?
+
+    /// Converted subtitles for the selected file: nil until conversion ends.
+    private var preparedSubtitles: [Int: URL]?
+    private var subtitleDirectory: URL?
+    private var subtitleTask: Task<Void, Never>?
+    /// The folder the playing session's subtitles are served from.
+    private var activeSubtitleDirectory: URL?
 
     init() {
+        let swept = TemporaryFiles.sweepStale()
+        if swept > 0 {
+            Self.log.info("Removed \(swept) leftover folder(s) from an earlier run")
+        }
         discoveryTask = Task { [weak self] in
             for await list in CastDiscovery.devices() {
                 self?.devices = list
+                self?.resolvePendingCast()
             }
         }
         Task { await refreshHistory() }
@@ -61,10 +111,7 @@ final class AppState {
 
     func openFilePicker() {
         let panel = NSOpenPanel()
-        var types: [UTType] = [.movie, .mpeg4Movie, .quickTimeMovie]
-        if let mkv = UTType(filenameExtension: "mkv") { types.append(mkv) }
-        if let webm = UTType(filenameExtension: "webm") { types.append(webm) }
-        panel.allowedContentTypes = types
+        panel.allowedContentTypes = Self.videoTypes
         panel.allowsMultipleSelection = false
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url {
@@ -72,12 +119,24 @@ final class AppState {
         }
     }
 
+    static let videoTypes: [UTType] = {
+        var types: [UTType] = [.movie, .mpeg4Movie, .quickTimeMovie, .avi]
+        for fileExtension in ["mkv", "webm", "ts", "m2ts"] {
+            if let type = UTType(filenameExtension: fileExtension) { types.append(type) }
+        }
+        return types
+    }()
+
     func selectFile(_ url: URL) {
         selectedFile = url
         selectedMediaInfo = nil
-        selectedSubtitleIndex = nil
+        subtitleOptions = []
+        selectedSubtitleID = nil
+        selectedAudioIndex = nil
         errorMessage = nil
-        Task { await probeSelection(url) }
+        discardPreparedSubtitles()
+        probeTask?.cancel()
+        probeTask = Task { await probeSelection(url) }
     }
 
     private func probeSelection(_ url: URL) async {
@@ -85,13 +144,71 @@ final class AppState {
             ffmpegMissing = true
             return
         }
-        guard let info = try? await MediaProber(tools: tools).probe(url),
-              selectedFile == url
-        else { return }
+        ffmpegMissing = false
+        let info: CastorEngine.MediaInfo
+        do {
+            info = try await MediaProber(tools: tools).probe(url)
+        } catch {
+            if selectedFile == url {
+                errorMessage = "Castor could not read this file: \(error.localizedDescription)"
+            }
+            return
+        }
+        guard selectedFile == url, !Task.isCancelled else { return }
+
         selectedMediaInfo = info
-        let audioLanguage = info.audio.first(where: \.isDefault)?.language ?? info.audio.first?.language
-        selectedSubtitleIndex = SubtitleExtractor
-            .defaultTrack(in: info, audioLanguage: audioLanguage)?.index
+        let audio = Planner.selectAudio(from: info, preferred: nil)
+        selectedAudioIndex = audio?.index
+        let options = SubtitleCatalog.options(
+            for: info,
+            siblingFileNames: SubtitleCatalog.siblingFileNames(of: url)
+        )
+        subtitleOptions = options
+        selectedSubtitleID = SubtitleCatalog.defaultOption(in: options, audioLanguage: audio?.language)?.id
+        prepareSubtitles(options, for: info, tools: tools)
+    }
+
+    /// Converts every subtitle to WebVTT in the background, so they are ready
+    /// (and switchable) by the time a device is picked.
+    private func prepareSubtitles(_ options: [SubtitleOption], for info: CastorEngine.MediaInfo, tools: FFTools) {
+        guard !options.isEmpty else {
+            preparedSubtitles = [:]
+            return
+        }
+        let directory = TemporaryFiles.newSubtitlesDirectory()
+        subtitleDirectory = directory
+        subtitleTask = Task { [weak self] in
+            let files = await SubtitleExtractor(tools: tools).prepare(options, from: info, into: directory)
+            guard let self, self.subtitleDirectory == directory else { return }
+            self.preparedSubtitles = files
+            Self.log.info("Prepared \(files.count) of \(options.count) subtitle(s)")
+        }
+    }
+
+    private func discardPreparedSubtitles() {
+        subtitleTask?.cancel()
+        subtitleTask = nil
+        preparedSubtitles = nil
+        // A playing session may still serve these files; then they go when
+        // it ends.
+        if let subtitleDirectory, subtitleDirectory != activeSubtitleDirectory {
+            try? FileManager.default.removeItem(at: subtitleDirectory)
+        }
+        subtitleDirectory = nil
+    }
+
+    /// The converted subtitles. Waits for the conversion when a subtitle is
+    /// wanted; otherwise only briefly, so a slow disk never delays the film.
+    private func subtitlesForCasting(wanted: Bool) async -> [Int: URL] {
+        let deadline = ContinuousClock.now + .seconds(wanted ? 120 : 3)
+        if preparedSubtitles == nil, wanted {
+            connectingStatus = "Preparing subtitles…"
+        }
+        while preparedSubtitles == nil, subtitleTask != nil, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        connectingStatus = "Connecting…"
+        return preparedSubtitles ?? [:]
     }
 
     // MARK: - History
@@ -107,9 +224,8 @@ final class AppState {
             return
         }
         selectFile(url)
-        if let deviceName = entry.deviceName,
-           let device = devices.first(where: { $0.name == deviceName }) {
-            cast(to: device)
+        if let deviceName = entry.deviceName, !deviceName.hasPrefix("AirPlay") {
+            cast(toDeviceNamed: deviceName, reportsFailure: false)
         }
     }
 
@@ -137,54 +253,80 @@ final class AppState {
         }
     }
 
-    // MARK: - URL scheme (castor://)
+    // MARK: - Commands (castor:// URLs, opened files)
 
     func handle(url: URL) {
-        guard url.scheme == "castor" else { return }
-        let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        func query(_ name: String) -> String? {
-            queryItems.first { $0.name == name }?.value
+        guard let command = CastorCommand(url: url) else {
+            Self.log.error("Ignored a URL Castor does not understand")
+            return
         }
-
-        switch url.host {
-        case "cast":
-            guard let path = query("path") else { return }
-            let file = URL(fileURLWithPath: path)
+        switch command {
+        case .cast(let file, let device):
+            Self.log.info("Command: cast (device given: \(device != nil))")
             guard FileManager.default.fileExists(atPath: file.path) else {
-                errorMessage = "File not found: \(path)"
+                errorMessage = "File not found: \(file.lastPathComponent)"
                 return
             }
             selectFile(file)
-            if let wanted = query("device")?.lowercased(),
-               let device = devices.first(where: {
-                   $0.name.lowercased() == wanted || $0.id.lowercased() == wanted
-               }) {
-                cast(to: device)
+            if let device {
+                cast(toDeviceNamed: device, reportsFailure: true)
             }
-        case "toggle":
+        case .toggle:
+            Self.log.info("Command: toggle")
             togglePlayPause()
-        case "stop":
+        case .stop:
+            Self.log.info("Command: stop")
             stopPlayback()
-        case "resume-last":
+        case .resumeLast:
+            Self.log.info("Command: resume-last")
             Task {
                 guard let entry = await history.all().first(where: \.isResumable) else { return }
                 resume(entry)
             }
-        default:
-            break
         }
+    }
+
+    /// Casts to a device by name or id, waiting a little for discovery to
+    /// find it: commands often arrive right after launch.
+    private func cast(toDeviceNamed name: String, reportsFailure: Bool) {
+        if let device = device(named: name) {
+            pendingCast = nil
+            cast(to: device)
+            return
+        }
+        let pending = PendingCast(deviceName: name, reportsFailure: reportsFailure)
+        pendingCast = pending
+        Task {
+            try? await Task.sleep(for: .seconds(15))
+            guard pendingCast?.id == pending.id else { return }
+            pendingCast = nil
+            if pending.reportsFailure {
+                errorMessage = "No device named “\(name)” was found on this network."
+            }
+        }
+    }
+
+    private func resolvePendingCast() {
+        guard let pending = pendingCast, let device = device(named: pending.deviceName) else { return }
+        pendingCast = nil
+        cast(to: device)
+    }
+
+    private func device(named name: String) -> CastDevice? {
+        let wanted = name.lowercased()
+        return devices.first { $0.name.lowercased() == wanted || $0.id.lowercased() == wanted }
     }
 
     // MARK: - Session setup
 
     func cast(to device: CastDevice) {
         guard let file = selectedFile, !isConnecting else { return }
-        Task { await startCast(file: file, device: device) }
+        Task { await startCast(file: file, device: device, startAt: nil) }
     }
 
     func startAirPlay() {
         guard let file = selectedFile, !isConnecting else { return }
-        Task { await startAirPlaySession(file: file) }
+        Task { await startAirPlaySession(file: file, startAt: nil) }
     }
 
     /// Probes the file, decides direct-play vs conversion, and returns the
@@ -193,12 +335,17 @@ final class AppState {
         file: URL,
         capabilities: DeviceCapabilities,
         tools: FFTools
-    ) async throws -> (url: URL, contentType: String, info: CastorEngine.MediaInfo) {
+    ) async throws -> (url: URL, contentType: String, info: CastorEngine.MediaInfo, plan: PlayPlan) {
         if !serverStarted {
             try await server.start()
             serverStarted = true
         }
 
+        // A cast asked for right after picking a file waits for its probe, so
+        // the default audio and subtitle choices are in place.
+        if selectedFile == file {
+            await probeTask?.value
+        }
         let info: CastorEngine.MediaInfo
         if let selectedMediaInfo, selectedMediaInfo.url == file {
             info = selectedMediaInfo
@@ -208,20 +355,24 @@ final class AppState {
         let plan = try Planner.plan(
             media: info,
             device: capabilities,
-            options: .init(forceTranscode: forceTranscode)
+            options: .init(
+                forceTranscode: forceTranscode,
+                preferredAudioStreamIndex: selectedFile == file ? selectedAudioIndex : nil
+            )
         )
+        Self.log.info("Plan: video \(String(describing: plan.video), privacy: .public), audio \(String(describing: plan.audio), privacy: .public), delivery \(String(describing: plan.delivery), privacy: .public)")
 
         await stopSession()
 
         if plan.isDirectPlay {
             let url = try await server.share(file)
-            return (url, MIMEType.forPathExtension(file.pathExtension), info)
+            return (url, MIMEType.forPathExtension(file.pathExtension), info, plan)
         }
         let session = try HLSSession(media: info, plan: plan, tools: tools)
         try await session.start()
         let url = try await server.register(session)
         hlsSession = session
-        return (url, "application/vnd.apple.mpegurl", info)
+        return (url, "application/vnd.apple.mpegurl", info, plan)
     }
 
     private func resumePosition(for file: URL) async -> Double {
@@ -231,7 +382,8 @@ final class AppState {
         return entry.position
     }
 
-    private func startCast(file: URL, device: CastDevice) async {
+    /// - Parameter startAt: where to start; nil resumes from history.
+    private func startCast(file: URL, device: CastDevice, startAt: Double?) async {
         isConnecting = true
         errorMessage = nil
         defer { isConnecting = false }
@@ -240,32 +392,33 @@ final class AppState {
             ffmpegMissing = true
             return
         }
+        ffmpegMissing = false
 
         do {
             let media = try await prepareMedia(file: file, capabilities: device.capabilities, tools: tools)
 
-            // Side-load the selected text subtitle as WebVTT.
+            // Side-load every converted subtitle, so switching needs no reload.
             var subtitleTracks: [CastClient.SubtitleTrack] = []
-            if let subtitleIndex = selectedSubtitleIndex,
-               let subtitle = media.info.subtitles.first(where: { $0.index == subtitleIndex }),
-               subtitle.isTextBased {
-                let directory = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("castor-subs", isDirectory: true)
-                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                if let vtt = try? await SubtitleExtractor(tools: tools)
-                    .extractVTT(from: media.info, streamIndex: subtitleIndex, into: directory),
-                   let vttURL = try? await server.share(vtt) {
-                    subtitleTracks = [
-                        .init(id: subtitleIndex, url: vttURL, name: subtitle.title, language: subtitle.language)
-                    ]
+            var activeSubtitleID: Int?
+            if selectedFile == file, !subtitleOptions.isEmpty {
+                let files = await subtitlesForCasting(wanted: selectedSubtitleID != nil)
+                for option in subtitleOptions {
+                    guard let vtt = files[option.id], let url = try? await server.share(vtt) else { continue }
+                    subtitleTracks.append(.init(id: option.id, url: url, name: option.label, language: option.language))
                 }
+                activeSubtitleID = subtitleTracks.contains { $0.id == selectedSubtitleID } ? selectedSubtitleID : nil
             }
 
             let client = CastClient(device: device)
             try await client.connect()
 
             let title = file.deletingPathExtension().lastPathComponent
-            let startTime = await resumePosition(for: file)
+            let startTime: Double
+            if let startAt {
+                startTime = startAt
+            } else {
+                startTime = await resumePosition(for: file)
+            }
             try await client.load(
                 url: media.url,
                 contentType: media.contentType,
@@ -273,20 +426,34 @@ final class AppState {
                 duration: media.info.durationSeconds,
                 startTime: startTime,
                 subtitles: subtitleTracks,
-                activeSubtitleId: subtitleTracks.first?.id
+                activeSubtitleId: activeSubtitleID
             )
 
-            backend = .chromecast(client)
+            backend = .chromecast(client, device)
             activeFile = file
+            activeAudioIndex = media.plan.audioStreamIndex
+            loadedSubtitleIDs = Set(subtitleTracks.map(\.id))
+            activeSubtitleDirectory = subtitleTracks.isEmpty ? nil : subtitleDirectory
             lastSavedPosition = .infinity
-            playback = Playback(deviceName: device.name, title: title, duration: media.info.durationSeconds)
+            playback = Playback(
+                deviceName: device.name,
+                title: title,
+                position: startTime,
+                duration: media.info.durationSeconds,
+                volume: try? await client.volume(),
+                canSwitchSubtitles: true
+            )
+            updateSleepPrevention()
             startCastStatusUpdates(for: client)
+            Self.log.info("Casting started with \(subtitleTracks.count) subtitle track(s)")
         } catch {
+            Self.log.error("Cast failed: \(error.localizedDescription, privacy: .public)")
             errorMessage = "Cast failed: \(error.localizedDescription)"
+            await cleanUpAfterFailedStart()
         }
     }
 
-    private func startAirPlaySession(file: URL) async {
+    private func startAirPlaySession(file: URL, startAt: Double?) async {
         isConnecting = true
         errorMessage = nil
         defer { isConnecting = false }
@@ -295,24 +462,84 @@ final class AppState {
             ffmpegMissing = true
             return
         }
+        ffmpegMissing = false
 
         do {
             let media = try await prepareMedia(file: file, capabilities: .appleTV, tools: tools)
-            let startTime = await resumePosition(for: file)
+            let startTime: Double
+            if let startAt {
+                startTime = startAt
+            } else {
+                startTime = await resumePosition(for: file)
+            }
             airplay.load(url: media.url, startTime: startTime)
             backend = .airplay
             activeFile = file
+            activeAudioIndex = media.plan.audioStreamIndex
+            loadedSubtitleIDs = []
             lastSavedPosition = .infinity
             let title = file.deletingPathExtension().lastPathComponent
             playback = Playback(
                 deviceName: "AirPlay",
                 title: title,
                 state: .paused,
+                position: startTime,
                 duration: media.info.durationSeconds
             )
+            updateSleepPrevention()
             startAirPlayStatusUpdates()
+            Self.log.info("AirPlay session started")
         } catch {
+            Self.log.error("AirPlay failed: \(error.localizedDescription, privacy: .public)")
             errorMessage = "AirPlay failed: \(error.localizedDescription)"
+            await cleanUpAfterFailedStart()
+        }
+    }
+
+    /// Drops what a failed start left behind (a conversion, shared files). If
+    /// it failed before replacing the session that was playing, that one
+    /// carries on untouched.
+    private func cleanUpAfterFailedStart() async {
+        if playback == nil {
+            await stopSession()
+        }
+    }
+
+    /// Restarts the current video where it is, to apply a choice that cannot
+    /// be changed on the fly (audio track, a subtitle that was not loaded).
+    private func reloadPlayback() {
+        guard let file = activeFile, let playback, let backend, !isConnecting else { return }
+        let position = playback.position
+        switch backend {
+        case .chromecast(_, let device):
+            Task { await startCast(file: file, device: device, startAt: position) }
+        case .airplay:
+            Task { await startAirPlaySession(file: file, startAt: position) }
+        }
+    }
+
+    // MARK: - Track choices
+
+    private var isPlayingSelectedFile: Bool {
+        playback != nil && activeFile != nil && activeFile == selectedFile
+    }
+
+    private func audioSelectionChanged() {
+        guard isPlayingSelectedFile, selectedAudioIndex != nil, selectedAudioIndex != activeAudioIndex else { return }
+        reloadPlayback()
+    }
+
+    private func subtitleSelectionChanged() {
+        guard isPlayingSelectedFile, case .chromecast(let client, _) = backend else { return }
+        guard let id = selectedSubtitleID else {
+            Task { try? await client.setActiveSubtitle(nil) }
+            return
+        }
+        if loadedSubtitleIDs.contains(id) {
+            Task { try? await client.setActiveSubtitle(id) }
+        } else {
+            // Converted after the video was loaded: load again with it.
+            reloadPlayback()
         }
     }
 
@@ -322,14 +549,26 @@ final class AppState {
         statusTask?.cancel()
         statusTask = Task { [weak self] in
             let pushTask = Task { [weak self] in
-                for await snapshot in await client.events() {
-                    self?.apply(snapshot)
+                for await event in await client.events() {
+                    self?.handle(event, from: client)
                 }
+                // The stream only ends when the connection does.
+                self?.connectionLost(to: client)
             }
             defer { pushTask.cancel() }
+            var failures = 0
             while !Task.isCancelled {
-                if let snapshot = try? await client.status() {
-                    self?.apply(snapshot)
+                do {
+                    if let snapshot = try await client.status() {
+                        self?.apply(snapshot, from: client)
+                    }
+                    failures = 0
+                } catch {
+                    failures += 1
+                    if failures >= 3 {
+                        self?.connectionLost(to: client)
+                        return
+                    }
                 }
                 try? await Task.sleep(for: .seconds(2))
             }
@@ -342,11 +581,16 @@ final class AppState {
             while !Task.isCancelled {
                 guard let self else { return }
                 let snapshot = self.airplay.snapshot
+                if snapshot.didEnd {
+                    self.playbackEnded(finished: true, message: nil)
+                    return
+                }
                 if var playback = self.playback, !playback.isScrubbing {
                     playback.state = snapshot.isPlaying ? .playing : .paused
                     playback.position = snapshot.position
                     playback.deviceName = snapshot.isExternal ? "AirPlay device" : "AirPlay — pick a device"
                     self.playback = playback
+                    self.updateSleepPrevention()
                     if snapshot.isPlaying {
                         self.persistProgress(position: snapshot.position)
                     }
@@ -356,7 +600,45 @@ final class AppState {
         }
     }
 
-    private func apply(_ snapshot: CastClient.PlaybackSnapshot) {
+    private func isCurrent(_ client: CastClient) -> Bool {
+        if case .chromecast(let current, _) = backend { return current === client }
+        return false
+    }
+
+    private func handle(_ event: CastClient.Event, from client: CastClient) {
+        guard isCurrent(client) else { return }
+        switch event {
+        case .playback(let snapshot):
+            apply(snapshot, from: client)
+        case .volume(let level, _):
+            if playback?.isAdjustingVolume == false {
+                playback?.volume = level
+            }
+        case .receiverStopped:
+            Self.log.info("The device closed its player")
+            playbackEnded(finished: false, message: nil)
+        }
+    }
+
+    private func apply(_ snapshot: CastClient.PlaybackSnapshot, from client: CastClient) {
+        guard isCurrent(client) else { return }
+
+        if snapshot.state == .idle, let reason = snapshot.idleReason {
+            Self.log.info("Playback ended on the device: \(reason.rawValue, privacy: .public)")
+            switch reason {
+            case .finished:
+                playbackEnded(finished: true, message: nil)
+            case .error:
+                playbackEnded(
+                    finished: false,
+                    message: "The device could not play this video. Turning on compatibility mode may help."
+                )
+            case .cancelled, .interrupted:
+                playbackEnded(finished: false, message: nil)
+            }
+            return
+        }
+
         guard var playback, !playback.isScrubbing else { return }
         playback.state = snapshot.state
         playback.position = snapshot.position
@@ -364,8 +646,41 @@ final class AppState {
             playback.duration = duration
         }
         self.playback = playback
+        updateSleepPrevention()
         if snapshot.state == .playing {
             persistProgress(position: snapshot.position)
+        }
+    }
+
+    private func connectionLost(to client: CastClient) {
+        guard isCurrent(client), let name = playback?.deviceName else { return }
+        Self.log.error("Lost the connection to the device")
+        playbackEnded(finished: false, message: "Lost the connection to \(name).")
+    }
+
+    /// The device stopped on its own: tidy up without telling it to stop.
+    private func playbackEnded(finished: Bool, message: String?) {
+        guard playback != nil else { return }
+        if let message {
+            errorMessage = message
+        }
+        Task { await stopSession(notifyDevice: false, finished: finished) }
+    }
+
+    // MARK: - Staying awake
+
+    /// A sleeping Mac stops serving the video, so keep it awake while one
+    /// is playing. Paused sessions let the Mac sleep as usual.
+    private func updateSleepPrevention() {
+        let shouldStayAwake = playback.map { $0.state == .playing || $0.state == .buffering } ?? false
+        if shouldStayAwake, sleepActivity == nil {
+            sleepActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.idleSystemSleepDisabled],
+                reason: "Casting a video"
+            )
+        } else if !shouldStayAwake, let activity = sleepActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            sleepActivity = nil
         }
     }
 
@@ -374,7 +689,7 @@ final class AppState {
     func togglePlayPause() {
         guard let backend, let playback else { return }
         switch backend {
-        case .chromecast(let client):
+        case .chromecast(let client, _):
             Task {
                 if playback.state == .playing {
                     try? await client.pause()
@@ -394,52 +709,101 @@ final class AppState {
     func seek(to seconds: Double) {
         guard let backend else { return }
         switch backend {
-        case .chromecast(let client):
+        case .chromecast(let client, _):
             Task { try? await client.seek(to: seconds) }
         case .airplay:
             airplay.seek(to: seconds)
         }
     }
 
+    /// Jumps back (negative) or ahead by a number of seconds.
+    func skip(by seconds: Double) {
+        guard let playback else { return }
+        let upperBound = playback.duration.map { max($0 - 1, 0) } ?? .greatestFiniteMagnitude
+        let target = min(max(playback.position + seconds, 0), upperBound)
+        self.playback?.position = target
+        seek(to: target)
+    }
+
+    func setVolume(_ level: Double) {
+        guard case .chromecast(let client, _) = backend else { return }
+        Task { try? await client.setVolume(level) }
+    }
+
     func stopPlayback() {
         Task { await stopSession() }
     }
 
-    private func stopSession() async {
+    // MARK: - Teardown
+
+    /// True while quitting needs to wait for `shutdown()`.
+    var needsShutdown: Bool {
+        backend != nil || hlsSession != nil || serverStarted || subtitleDirectory != nil
+    }
+
+    /// Stops everything before the app quits: the device stops asking a
+    /// server that is about to vanish, ffmpeg exits, temporary files go.
+    func shutdown() async {
+        await stopSession()
+        discardPreparedSubtitles()
+        await server.stop()
+        serverStarted = false
+    }
+
+    /// - Parameters:
+    ///   - notifyDevice: tell the device to stop (false when it already has).
+    ///   - finished: the video played to its end, so it is not offered for
+    ///     resuming.
+    private func stopSession(notifyDevice: Bool = true, finished: Bool = false) async {
         statusTask?.cancel()
         statusTask = nil
-        switch backend {
-        case .chromecast(let client):
-            try? await client.stop()
+        let endedBackend = backend
+        let endedFile = activeFile
+        let endedPlayback = playback
+        let endedHLS = hlsSession
+        let endedSubtitleDirectory = activeSubtitleDirectory
+        activeSubtitleDirectory = nil
+        backend = nil
+        activeFile = nil
+        activeAudioIndex = nil
+        loadedSubtitleIDs = []
+        playback = nil
+        hlsSession = nil
+        updateSleepPrevention()
+
+        switch endedBackend {
+        case .chromecast(let client, _):
+            if notifyDevice {
+                try? await client.stop()
+            }
             await client.disconnect()
         case .airplay:
             airplay.stop()
         case nil:
             break
         }
-        // Final position save so quitting mid-film resumes precisely.
-        if let activeFile, let playback, playback.position > 0 {
-            let position = playback.position
-            let title = playback.title
-            let duration = playback.duration ?? 0
-            let deviceName = playback.deviceName
+
+        // Final position save so quitting mid-film resumes precisely; a
+        // finished film is saved at its end, which takes it off the list.
+        if let endedFile, let endedPlayback, endedPlayback.position > 0 || finished {
+            let duration = endedPlayback.duration ?? 0
             await history.update(
-                path: activeFile.path,
-                title: title,
-                position: position,
+                path: endedFile.path,
+                title: endedPlayback.title,
+                position: finished ? duration : endedPlayback.position,
                 duration: duration,
-                deviceName: deviceName
+                deviceName: endedPlayback.deviceName
             )
             await refreshHistory()
         }
-        activeFile = nil
-        backend = nil
-        playback = nil
-        if let hlsSession {
-            await server.unregister(sessionId: hlsSession.id)
-            await hlsSession.stop()
+
+        if let endedHLS {
+            await server.unregister(sessionId: endedHLS.id)
+            await endedHLS.stop()
         }
-        hlsSession = nil
         await server.unshareAll()
+        if let endedSubtitleDirectory, endedSubtitleDirectory != subtitleDirectory {
+            try? FileManager.default.removeItem(at: endedSubtitleDirectory)
+        }
     }
 }

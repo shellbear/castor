@@ -10,8 +10,8 @@ set -eu
 usage() {
   cat <<'USAGE'
 usage: castor                               open Castor in the menu bar
-       castor cast <video> [--device NAME]  pick a video; start casting if NAME
-                                            is a device Castor has already found
+       castor cast <video> [--device NAME]  pick a video; with --device, cast it
+                                            to that device once it is found
        castor toggle                        play or pause
        castor stop                          stop playback
        castor resume-last                   resume the last unfinished video

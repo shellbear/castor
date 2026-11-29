@@ -46,6 +46,19 @@ targets:
           - _airplay._tcp
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # Video files can be opened with Castor (Finder's Open With, `open -a`,
+        # dropping a file on the app); AppDelegate picks them up.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Video
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.movie
+              - public.mpeg-4
+              - com.apple.quicktime-movie
+              - org.matroska.mkv
+              - org.webmproject.webm
+              - public.avi
         CFBundleURLTypes:
           - CFBundleURLName: com.shellbear.castor.url
             CFBundleURLSchemes:

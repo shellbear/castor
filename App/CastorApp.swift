@@ -3,15 +3,12 @@ import CastorEngine
 
 @main
 struct CastorApp: App {
-    @State private var appState = AppState()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
         MenuBarExtra("Castor", image: "MenuIcon") {
             MenuContent()
-                .environment(appState)
-                .onOpenURL { url in
-                    appState.handle(url: url)
-                }
+                .environment(delegate.appState)
         }
         .menuBarExtraStyle(.window)
     }
