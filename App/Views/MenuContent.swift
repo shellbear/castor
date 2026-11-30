@@ -3,7 +3,11 @@ import SwiftUI
 
 struct MenuContent: View {
     @Environment(AppState.self) private var appState
-    @State private var showsSettings = false
+    @State private var showsSettings: Bool
+
+    init(showsSettings: Bool = false) {
+        _showsSettings = State(initialValue: showsSettings)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -155,10 +159,18 @@ struct MenuContent: View {
             Toggle("Resume what was playing when Castor opens", isOn: $appState.resumesOnLaunch)
             Toggle("Open Castor at login", isOn: $appState.opensAtLogin)
             Toggle("Always re-encode (compatibility mode)", isOn: $appState.forceTranscode)
+            HStack(spacing: 14) {
+                Link("Source code", destination: Self.repository)
+                Link("What's new", destination: Self.repository.appending(path: "releases"))
+                Link("Report a problem", destination: Self.repository.appending(path: "issues"))
+            }
+            .padding(.top, 4)
         }
         .font(.caption)
         .toggleStyle(.checkbox)
     }
+
+    private static let repository = URL(string: "https://github.com/shellbear/castor")!
 
     private var deviceSection: some View {
         VStack(alignment: .leading, spacing: 6) {

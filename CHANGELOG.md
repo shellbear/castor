@@ -9,6 +9,11 @@ release notes, so every release needs a `## [X.Y.Z] - YYYY-MM-DD` heading here.
 
 ## [Unreleased]
 
+### Added
+
+- Links to the source code, the release notes and the issue tracker, in the
+  settings behind the gear button.
+
 ## [0.2.1] - 2026-11-30
 
 ### Added

@@ -12,7 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Development aid: `CASTOR_UI_SNAPSHOT=/tmp/menu.png` renders the menu
     /// with sample content to a picture and exits (`CASTOR_UI_SNAPSHOT_IDLE=1`
     /// for the nothing-playing state, `CASTOR_UI_SNAPSHOT_LIVE=1` for whatever
-    /// the app really restored at launch).
+    /// the app really restored at launch, `CASTOR_UI_SNAPSHOT_SETTINGS=1` with
+    /// the settings open).
     func applicationDidFinishLaunching(_ notification: Notification) {
         let environment = ProcessInfo.processInfo.environment
         guard let path = environment["CASTOR_UI_SNAPSHOT"] else { return }
@@ -20,7 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !live {
             appState.loadSnapshotFixture(playing: environment["CASTOR_UI_SNAPSHOT_IDLE"] == nil)
         }
-        let host = NSHostingView(rootView: MenuContent().environment(appState))
+        let host = NSHostingView(
+            rootView: MenuContent(showsSettings: environment["CASTOR_UI_SNAPSHOT_SETTINGS"] != nil)
+                .environment(appState)
+        )
         let size = host.fittingSize
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size),
