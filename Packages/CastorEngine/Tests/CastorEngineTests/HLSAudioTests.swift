@@ -293,7 +293,11 @@ import Testing
         let before = player.currentTime().seconds
         item.select(french, in: group)
         try await waitForTime(past: before + 2)
-        #expect(item.currentMediaSelection.selectedMediaOption(in: group).map(AirPlayController.streamName(of:)) == names[1])
+        // Older SDKs keep the item's selection on the main actor.
+        let selected = await MainActor.run {
+            item.currentMediaSelection.selectedMediaOption(in: group).map(AirPlayController.streamName(of:))
+        }
+        #expect(selected == names[1])
         #expect(item.status == .readyToPlay)
         #expect(item.errorLog()?.events.isEmpty ?? true)
         player.pause()

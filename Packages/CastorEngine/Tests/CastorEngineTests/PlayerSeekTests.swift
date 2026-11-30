@@ -59,8 +59,10 @@ import Testing
         return full / 255 * 60
     }
 
-    /// Plays `url` silently, and reports the film time on screen: just after
-    /// starting, then after seeking to each of `seeks` in turn.
+    /// Plays `url` silently, seeks to each of `seeks` in turn, and reports the
+    /// film time on screen after each. The first seek is made straight away,
+    /// before anything has played: the conversion has only just begun then,
+    /// however fast the Mac is, so a seek far ahead always restarts it.
     @MainActor
     static func play(_ url: URL, audioNamed audio: String? = nil, seeks: [Double]) async throws -> [(asked: Double, playerTime: Double, shown: Double)] {
         let item = AVPlayerItem(url: url)
@@ -97,8 +99,6 @@ import Testing
         }
 
         var results: [(Double, Double, Double)] = []
-        let start = try await settle(after: 0)
-        results.append((0, start.0, start.1))
         for target in seeks {
             await player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             let landed = try await settle(after: target)
@@ -130,9 +130,12 @@ import Testing
         let url = try await server.register(session)
 
         // Forward past anything converted so far (a restart), back to the
-        // start (already converted), forward again somewhere new.
+        // start, forward again. Whether the later two restart the conversion
+        // depends on how far it got in between; the picture has to be right
+        // either way.
         let results = try await Self.play(url, seeks: [42, 3, 27])
-        #expect(await session.launchCount >= 3, "the seeks did not restart the conversion; the test proves nothing")
+        let launches = await session.launchCount
+        #expect(launches >= 2, "ffmpeg was started \(launches) time(s): no seek restarted the conversion, so the test proves nothing")
         for result in results {
             #expect(
                 abs(result.shown - result.playerTime) < 1.5,

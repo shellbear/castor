@@ -9,11 +9,6 @@ release notes, so every release needs a `## [X.Y.Z] - YYYY-MM-DD` heading here.
 
 ## [Unreleased]
 
-### Added
-
-- Links to the source code, the release notes and the issue tracker, in the
-  settings behind the gear button.
-
 ## [0.2.1] - 2026-11-30
 
 ### Added
@@ -36,6 +31,8 @@ release notes, so every release needs a `## [X.Y.Z] - YYYY-MM-DD` heading here.
 - **AV1 on every Mac.** Castor's ffmpeg now includes the dav1d decoder, so AV1
   files convert on Macs without an AV1 chip (before the M3). Macs with one
   keep using it.
+- Links to the source code, the release notes and the issue tracker, in the
+  settings behind the gear button.
 
 ### Changed
 
