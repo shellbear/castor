@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-15
+    runs-on: xcode-27
     env:
       # Optional. With these repository secrets the release is signed with a
       # Developer ID and notarized; without them it is ad-hoc signed.

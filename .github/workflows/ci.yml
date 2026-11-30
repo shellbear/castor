@@ -10,7 +10,9 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    # GitHub's image with the current Xcode, so CI compiles with what is
+    # used locally; the app still runs on macOS 14 (the deployment target).
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
       # The same Xcode the Release workflow builds with.
@@ -39,7 +41,7 @@ jobs:
   # cut into per-architecture archives. Kept apart because building ffmpeg
   # is slow; its result is cached until the build script changes.
   package:
-    runs-on: macos-15
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
       # The same Xcode the Release workflow builds with.
@@ -53,7 +55,7 @@ jobs:
           path: |
             build/ffmpeg/arm64
             build/ffmpeg/x86_64
-          key: ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+          key: ffmpeg-xcode-27-${{ hashFiles('scripts/build-ffmpeg.sh') }}
       - name: Build the ffmpeg that ships in the app
         run: ./scripts/build-ffmpeg.sh --universal
       # The same engine tests, run against the ffmpeg users will get.
