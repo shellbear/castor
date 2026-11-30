@@ -56,6 +56,20 @@ import Testing
         #expect(!joined.contains("-ss"))
     }
 
+    @Test func theSourceIsReadAtFullSpeedUnlessATestPacesIt() {
+        let plan = PlayPlan(video: .encodeH264, audio: .copy, delivery: .hls, videoStreamIndex: 0, audioStreamIndex: 1)
+        let usual = FFmpegArgs.hls(
+            media: hevcMKV, plan: plan, startSegment: 7, segmentDuration: 6,
+            directory: URL(fileURLWithPath: "/tmp/out")
+        )
+        #expect(!usual.contains("-readrate"))
+        let paced = FFmpegArgs.hls(
+            media: hevcMKV, plan: plan, startSegment: 7, segmentDuration: 6,
+            directory: URL(fileURLWithPath: "/tmp/out"), pacing: .init(rate: 1, burst: 12)
+        )
+        #expect(paced.joined(separator: " ").contains("-readrate 1 -readrate_initial_burst 12 -ss 42.000 -i"))
+    }
+
     @Test func transcodeUsesVideoToolboxAndForcedKeyframes() {
         let plan = PlayPlan(video: .encodeH264, audio: .copy, delivery: .hls, videoStreamIndex: 0, audioStreamIndex: 1)
         let args = FFmpegArgs.hls(

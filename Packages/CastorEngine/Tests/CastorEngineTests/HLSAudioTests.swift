@@ -174,11 +174,11 @@ import Testing
 
     /// A clip with three audio tracks at different pitches: AAC and AC-3
     /// (which an Apple TV plays as they are) and MP2 (which it does not).
-    private static func makeClip(in folder: URL, seconds: Int, size: String = "640x360", video: [String]) async throws -> URL {
+    private static func makeClip(in folder: URL, seconds: Int, video: [String]) async throws -> URL {
         let clip = folder.appendingPathComponent("clip.mkv")
         try await Subprocess.run(try #require(TestTools.generator).ffmpeg, arguments: [
             "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "lavfi", "-i", "testsrc2=duration=\(seconds):size=\(size):rate=24",
+            "-f", "lavfi", "-i", "testsrc2=duration=\(seconds):size=640x360:rate=24",
             "-f", "lavfi", "-i", "sine=frequency=440:duration=\(seconds)",
             "-f", "lavfi", "-i", "sine=frequency=880:duration=\(seconds)",
             "-f", "lavfi", "-i", "sine=frequency=1320:duration=\(seconds)",
@@ -299,7 +299,10 @@ import Testing
         }
         #expect(selected == names[1])
         #expect(item.status == .readyToPlay)
-        #expect(item.errorLog()?.events.isEmpty ?? true)
+        let errors = (item.errorLog()?.events ?? []).map {
+            "\($0.errorDomain) \($0.errorStatusCode) \($0.errorComment ?? "") \($0.uri ?? "")"
+        }
+        #expect(errors.isEmpty, "the player logged: \(errors)")
         player.pause()
         player.replaceCurrentItem(with: nil)
 
@@ -315,7 +318,7 @@ import Testing
         // 10-bit H.264 has to be re-encoded, which makes this the predicted
         // playlist path: segments are made on demand.
         let clip = try await Self.makeClip(
-            in: folder, seconds: 60, size: "1920x1080",
+            in: folder, seconds: 60,
             video: ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le"]
         )
         let media = try await MediaProber(tools: tools).probe(clip)
@@ -323,6 +326,7 @@ import Testing
         #expect(plan.video == .encodeHEVC)
 
         let session = try HLSSession(media: media, plan: plan, tools: tools)
+        await session.paceConversion(TestTools.pacing)
         try await session.start()
         #expect(await session.mode == .transcode)
         let audioPlaylist = String(decoding: try await session.playlistData(named: "audio-3.m3u8"), as: UTF8.self)

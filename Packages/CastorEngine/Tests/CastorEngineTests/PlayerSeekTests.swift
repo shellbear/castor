@@ -19,9 +19,7 @@ import Testing
         let clip = folder.appendingPathComponent("ramp.mkv")
         try await Subprocess.run(try #require(TestTools.generator).ffmpeg, arguments: [
             "-y", "-hide_banner", "-loglevel", "error",
-            // Large enough that converting it takes seconds, so the seeks
-            // below really do go past what has been converted.
-            "-f", "lavfi", "-i", "color=white:size=1920x1080:rate=24:duration=60,fade=type=in:start_time=0:duration=60",
+            "-f", "lavfi", "-i", "color=white:size=640x360:rate=24:duration=60,fade=type=in:start_time=0:duration=60",
             "-f", "lavfi", "-i", "sine=frequency=440:duration=60",
             "-f", "lavfi", "-i", "sine=frequency=880:duration=60",
             "-map", "0", "-map", "1", "-map", "2",
@@ -61,8 +59,8 @@ import Testing
 
     /// Plays `url` silently, seeks to each of `seeks` in turn, and reports the
     /// film time on screen after each. The first seek is made straight away,
-    /// before anything has played: the conversion has only just begun then,
-    /// however fast the Mac is, so a seek far ahead always restarts it.
+    /// before anything has played, so with a paced conversion it is always
+    /// past what has been converted.
     @MainActor
     static func play(_ url: URL, audioNamed audio: String? = nil, seeks: [Double]) async throws -> [(asked: Double, playerTime: Double, shown: Double)] {
         let item = AVPlayerItem(url: url)
@@ -104,7 +102,12 @@ import Testing
             let landed = try await settle(after: target)
             results.append((target, landed.0, landed.1))
         }
-        #expect(item.errorLog()?.events.isEmpty ?? true, "\(item.errorLog()?.events.map { $0.errorComment ?? "" } ?? [])")
+        // A seek leaves behind requests for where the player was; Castor
+        // answers those "gone", which is not a fault in the stream.
+        let errors = (item.errorLog()?.events ?? []).map {
+            "\($0.errorDomain) \($0.errorStatusCode) \($0.errorComment ?? "") \($0.uri ?? "")"
+        }.filter { !$0.contains("HTTP 410") }
+        #expect(errors.isEmpty, "the player logged: \(errors)")
         return results
     }
 
@@ -123,6 +126,7 @@ import Testing
         #expect(plan.audio == .copy)
 
         let session = try HLSSession(media: media, plan: plan, tools: tools)
+        await session.paceConversion(TestTools.pacing)
         try await session.start()
         #expect(await session.mode == .transcode)
         let server = StreamServer(hostOverride: "127.0.0.1")
@@ -130,10 +134,10 @@ import Testing
         let url = try await server.register(session)
 
         // Forward past anything converted so far (a restart), back to the
-        // start, forward again. Whether the later two restart the conversion
-        // depends on how far it got in between; the picture has to be right
-        // either way.
-        let results = try await Self.play(url, seeks: [42, 3, 27])
+        // start, then far ahead again. Each lands where the paced conversion
+        // either has the picture already or restarts for it; a spot it would
+        // merely wait for takes as long as the film does at this pace.
+        let results = try await Self.play(url, seeks: [42, 3, 51])
         let launches = await session.launchCount
         #expect(launches >= 2, "ffmpeg was started \(launches) time(s): no seek restarted the conversion, so the test proves nothing")
         for result in results {

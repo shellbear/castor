@@ -46,6 +46,8 @@ extension HLSSession.SessionError: LocalizedError {
         case .ffmpegFailed(let output):
             let lastLine = output.split(whereSeparator: \.isNewline).last.map(String.init) ?? output
             return "ffmpeg could not convert this video: \(lastLine)"
+        case .superseded:
+            return "The device asked for another part of the video before this one was ready."
         }
     }
 }

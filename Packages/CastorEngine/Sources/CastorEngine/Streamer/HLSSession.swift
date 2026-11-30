@@ -75,7 +75,14 @@ public actor HLSSession {
         case invalidFileName
         case timedOutWaiting(String)
         case ffmpegFailed(String)
+        /// A later seek moved the conversion elsewhere, so this segment is
+        /// no longer on its way.
+        case superseded(String)
     }
+
+    /// The longest a request is kept waiting for a file. The HTTP server has
+    /// to allow at least this long.
+    public static let longestWait: TimeInterval = 30
 
     public let id = UUID().uuidString.lowercased()
     public let directory: URL
@@ -105,6 +112,7 @@ public actor HLSSession {
     /// Starts on the GPU; drops to software once if that pipeline cannot
     /// handle the source.
     private var pipeline: FFmpegArgs.Pipeline
+    private var pacing: FFmpegArgs.Pacing?
 
     public var mode: Mode {
         plan.video == .copy ? .remux : .transcode
@@ -133,6 +141,12 @@ public actor HLSSession {
     /// would pick.
     func usePipeline(_ pipeline: FFmpegArgs.Pipeline) {
         self.pipeline = pipeline
+    }
+
+    /// Tests only: limit how fast the source is read, so a seek far ahead
+    /// is past what has been converted on any machine.
+    func paceConversion(_ pacing: FFmpegArgs.Pacing) {
+        self.pacing = pacing
     }
 
     public func start() async throws {
@@ -235,19 +249,29 @@ public actor HLSSession {
             return url
         }
 
-        if mode == .transcode {
-            // Measured against the same stream's progress: video and audio
-            // segments are produced side by side, but not in lockstep.
-            let head = currentRunHead(audioStream: requested.audioStream)
-            let isBehindCurrentRun = segment < currentStartSegment
-            let isFarAhead = segment > head + 4
-            if isBehindCurrentRun || isFarAhead {
-                try await launch(fromSegment: segment)
-            }
+        if mode == .transcode, isOutsideCurrentRun(requested) {
+            try await launch(fromSegment: segment)
         }
 
-        try await waitForFile(url, timeout: 30)
+        // A seek that arrives while this request waits restarts the
+        // conversion somewhere else. The player has moved on by then, so the
+        // request ends at once rather than hold its connection to no purpose.
+        let launchesBefore = launchCount
+        try await waitForFile(url, timeout: Self.longestWait) {
+            if self.mode == .transcode, self.launchCount != launchesBefore, self.isOutsideCurrentRun(requested) {
+                throw SessionError.superseded(name)
+            }
+        }
         return url
+    }
+
+    /// Whether the conversion as it is running will not reach a segment
+    /// soon: it began after the segment, or is still well short of it.
+    /// Measured against the same stream's progress: video and audio segments
+    /// are produced side by side, but not in lockstep.
+    private func isOutsideCurrentRun(_ requested: (audioStream: Int?, number: Int)) -> Bool {
+        requested.number < currentStartSegment
+            || requested.number > currentRunHead(audioStream: requested.audioStream) + 4
     }
 
     /// An init section, once ffmpeg has finished writing it. ffmpeg creates
@@ -257,7 +281,7 @@ public actor HLSSession {
     private func initSection(named name: String) async throws -> URL {
         let source = directory.appendingPathComponent(name)
         let settled = directory.appendingPathComponent("settled-" + name)
-        let deadline = ContinuousClock.now + .seconds(30)
+        let deadline = ContinuousClock.now + .seconds(Self.longestWait)
         while ContinuousClock.now < deadline {
             if FileManager.default.fileExists(atPath: settled.path) {
                 return settled
@@ -285,7 +309,8 @@ public actor HLSSession {
             segmentDuration: segmentDuration,
             directory: directory,
             capabilities: capabilities,
-            pipeline: pipeline
+            pipeline: pipeline,
+            pacing: pacing
         )
         try await process.start(tool: tools.ffmpeg, arguments: args)
     }
@@ -311,12 +336,17 @@ public actor HLSSession {
         return head
     }
 
-    private func waitForFile(_ url: URL, timeout: TimeInterval) async throws {
+    private func waitForFile(
+        _ url: URL,
+        timeout: TimeInterval,
+        stillWanted: () throws -> Void = {}
+    ) async throws {
         let deadline = ContinuousClock.now + .seconds(timeout)
         while ContinuousClock.now < deadline {
             if FileManager.default.fileExists(atPath: url.path) {
                 return
             }
+            try stillWanted()
             if url.pathExtension != "m3u8" || mode == .remux {
                 try await failIfConversionDied(waitingFor: url.lastPathComponent)
             }

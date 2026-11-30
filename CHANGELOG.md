@@ -9,6 +9,15 @@ release notes, so every release needs a `## [X.Y.Z] - YYYY-MM-DD` heading here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Slow conversions no longer look broken.** When a piece of the video took
+  more than 15 seconds to convert (a slow Mac, a heavy file), the device was
+  told there was an error, although Castor was still working on it. It now
+  gets the piece when it is ready, up to 30 seconds.
+- After a seek, requests the device had already made for the old position
+  are answered at once instead of being held until they time out.
+
 ## [0.2.1] - 2026-11-30
 
 ### Added

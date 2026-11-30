@@ -31,7 +31,13 @@ public actor StreamServer {
         for port in [preferredPort, preferredPort &+ 1, preferredPort &+ 8, 18410] {
             // Bind the IPv4 wildcard: receivers reach us over IPv4, and the
             // port-only initializer would bind IPv6 instead.
-            let candidate = HTTPServer(address: sockaddr_in.inet(port: port))
+            // The server's own limit on a request has to outlast the wait
+            // for a segment that is still being converted; at its default
+            // of 15 s it answered 500 while the session was still waiting.
+            let candidate = HTTPServer(
+                address: sockaddr_in.inet(port: port),
+                timeout: HLSSession.longestWait + 15
+            )
             await registerRoutes(on: candidate)
             let task = Task { try await candidate.run() }
             do {
@@ -141,6 +147,8 @@ public actor StreamServer {
             }
             let fileURL = try await session.fileURL(forRequested: fileName)
             return serve(fileURL: fileURL, request: request, headOnly: false)
+        } catch HLSSession.SessionError.superseded {
+            return HTTPResponse(statusCode: .gone, headers: Self.withCORS([:]))
         } catch {
             return HTTPResponse(statusCode: .notFound, headers: Self.withCORS([:]))
         }

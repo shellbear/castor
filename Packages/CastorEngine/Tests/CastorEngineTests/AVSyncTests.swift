@@ -18,10 +18,8 @@ import Testing
         let window = "between(t,5,5.5)+between(t,50,50.5)"
         try await Subprocess.run(try #require(TestTools.generator).ffmpeg, arguments: [
             "-y", "-hide_banner", "-loglevel", "error",
-            // Large enough that converting it takes seconds, so a seek far
-            // ahead really does arrive before the conversion gets there.
-            "-f", "lavfi", "-i", "color=black:size=1920x1080:rate=24:duration=60",
-            "-f", "lavfi", "-i", "color=white:size=1920x1080:rate=24:duration=60",
+            "-f", "lavfi", "-i", "color=black:size=640x360:rate=24:duration=60",
+            "-f", "lavfi", "-i", "color=white:size=640x360:rate=24:duration=60",
             "-f", "lavfi", "-i", "sine=frequency=1000:duration=60,volume='if(\(window),1,0)':eval=frame",
             "-f", "lavfi", "-i", "sine=frequency=500:duration=60,volume='if(\(window),1,0)':eval=frame",
             "-filter_complex", "[0][1]overlay=enable='\(window)'[v]",
@@ -111,6 +109,7 @@ import Testing
         let plan = try Planner.plan(media: media, device: .appleTV, options: options)
         let separate = audioStream(plan)
         let session = try HLSSession(media: media, plan: plan, tools: tools)
+        await session.paceConversion(TestTools.pacing)
         try await session.start()
 
         // A player fetches each init section once, at the start.

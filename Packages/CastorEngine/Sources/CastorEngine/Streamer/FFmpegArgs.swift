@@ -25,6 +25,15 @@ enum FFmpegArgs {
         }
     }
 
+    /// A limit on how fast the source is read: `burst` seconds of it at once,
+    /// then `rate` times real time. Castor converts as fast as the Mac can;
+    /// tests use this so that how far a conversion has got by a given moment
+    /// does not depend on the machine.
+    struct Pacing: Sendable, Equatable {
+        var rate: Double
+        var burst: Double
+    }
+
     /// Arguments for producing fMP4 HLS from `media` according to `plan`,
     /// starting at `startSegment` (0 = beginning; >0 = seek-restart, which
     /// offsets output timestamps so segment N really covers N×duration).
@@ -35,7 +44,8 @@ enum FFmpegArgs {
         segmentDuration: Double,
         directory: URL,
         capabilities: FFCapabilities = .minimal,
-        pipeline: Pipeline = .hardware
+        pipeline: Pipeline = .hardware,
+        pacing: Pacing? = nil
     ) -> [String] {
         var args = ["-y", "-nostdin", "-hide_banner", "-loglevel", "error"]
 
@@ -46,6 +56,12 @@ enum FFmpegArgs {
             : VideoGraph()
         args += graph.inputOptions
 
+        if let pacing {
+            args += [
+                "-readrate", String(format: "%g", pacing.rate),
+                "-readrate_initial_burst", String(format: "%g", pacing.burst),
+            ]
+        }
         let startTime = Double(startSegment) * segmentDuration
         if startSegment > 0 {
             args += ["-ss", String(format: "%.3f", startTime)]
