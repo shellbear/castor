@@ -9,6 +9,8 @@ release notes, so every release needs a `## [X.Y.Z] - YYYY-MM-DD` heading here.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-30
+
 ### Added
 
 - **Castor remembers the playlist.** The queue and the selected video are
@@ -134,6 +136,7 @@ First working version.
 - Continue Watching: progress is saved continuously, resume on any device.
 - `castor://` URL scheme for automation.
 
-[Unreleased]: https://github.com/shellbear/castor/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/shellbear/castor/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/shellbear/castor/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/shellbear/castor/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/shellbear/castor/releases/tag/v0.1.0
