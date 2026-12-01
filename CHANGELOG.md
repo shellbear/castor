@@ -17,6 +17,9 @@ release notes, so every release needs a `## [X.Y.Z] - YYYY-MM-DD` heading here.
   gets the piece when it is ready, up to 30 seconds.
 - After a seek, requests the device had already made for the old position
   are answered at once instead of being held until they time out.
+- **Castor no longer freezes while it reads a video.** On Macs with few
+  cores, looking at a file or extracting its subtitles could stall
+  everything else, playback on the device included, until that finished.
 
 ## [0.2.1] - 2026-11-30
 

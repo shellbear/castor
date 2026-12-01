@@ -26,8 +26,8 @@ enum Subprocess {
 
         // Drain both pipes concurrently so a full pipe buffer can never block
         // the child (ffprobe JSON easily exceeds the 64 KB pipe buffer).
-        let outTask = Task.detached { (try? outHandle.readToEnd()) ?? Data() }
-        let errTask = Task.detached { (try? errHandle.readToEnd()) ?? Data() }
+        let outTask = Drain(outHandle)
+        let errTask = Drain(errHandle)
 
         do {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -60,5 +60,39 @@ enum Subprocess {
             )
         }
         return output
+    }
+}
+
+/// Reads a pipe to its end on a thread of its own. The read blocks until the
+/// child closes the pipe, so in a Task it would hold one of the few threads
+/// Swift concurrency has (one per core) for as long as the child runs: two
+/// tools running at once on a small Mac stalled every timer, every wait for
+/// a segment and the HTTP server until one of them finished.
+private final class Drain: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data: Data?
+    private var waiter: CheckedContinuation<Data, Never>?
+
+    init(_ handle: FileHandle) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let read = (try? handle.readToEnd()) ?? Data()
+            let waiter = self.lock.withLock {
+                self.data = read
+                return self.waiter.take()
+            }
+            waiter?.resume(returning: read)
+        }
+    }
+
+    var value: Data {
+        get async {
+            await withCheckedContinuation { continuation in
+                let read = lock.withLock {
+                    if data == nil { waiter = continuation }
+                    return data
+                }
+                if let read { continuation.resume(returning: read) }
+            }
+        }
     }
 }
